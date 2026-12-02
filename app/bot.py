@@ -59,8 +59,10 @@ async def web(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     with SessionLocal() as session:
         user = await _user_or_deny(update, context, session)
         if user:
+            token = users_svc.rotate_token(session, user)  # tokens are stored hashed, so a link is always a fresh one
+            session.commit()
             await update.message.reply_text(
-                f"Your private map link (don't share it):\n{get_settings().public_url}/?t={user.token}"
+                f"Your private map link (don't share it; it replaces any earlier link):\n{get_settings().public_url}/#t={token}"
             )
 
 

@@ -19,8 +19,9 @@ from dotenv import load_dotenv
 from .api import create_app
 from .config import get_settings
 from .db import init_db
+from . import logging_setup
 
-log = logging.getLogger("rilla")
+log = logging.getLogger("rila")
 ROLES = ("migrate", "api", "bot", "worker", "all")
 
 
@@ -88,9 +89,8 @@ def make_lifespan(role: str):
 
 def main() -> None:
     load_dotenv()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    for noisy in ("httpx", "httpcore"):  # their INFO lines contain the bot token in the URL
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    st = get_settings()
+    logging_setup.configure(st.log_format, st.log_level)
     role = sys.argv[1] if len(sys.argv) > 1 else "all"
     if role not in ROLES:
         raise SystemExit(f"usage: python -m app.main [{'|'.join(ROLES)}]")
@@ -104,7 +104,7 @@ def main() -> None:
 
     if role in ("api", "all"):
         log.info("Open the app at %s (port %s)", s.public_url, s.port)
-        uvicorn.run(create_app(make_lifespan(role)), host="0.0.0.0", port=s.port, log_level="info")
+        uvicorn.run(create_app(make_lifespan(role)), host="0.0.0.0", port=s.port, log_config=None, access_log=False)  # our JSON logger + request middleware replace uvicorn's
         return
 
     init_db(s.database_url, migrate=s.run_migrations)

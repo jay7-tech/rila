@@ -20,7 +20,7 @@ const FAKE = {
   '/api/me/interests': { interests: [{ category: 'food', interest: 0.8, learned: 0.6, evidence: 3, saved: 0.5 }, { category: 'event', interest: 0, learned: -0.5, evidence: 2, saved: 0 }, { category: 'store', interest: 0.4, learned: 0.2, evidence: 1, saved: 0.2 }] },
   '/api/creators': { creators: [{ creator: 'honest', reels: 2, grounded: 3, dropped: 0, likes: 1, visits: 0, dismissals: 0, trust: 0.8 }] },
 };
-const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/?t=tok', pretendToBeVisual: true });
+const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/#t=tok', pretendToBeVisual: true });
 const w = dom.window;
 w.fetch = (url, opts) => {
   calls.push([String(url), (opts && opts.method) || 'GET', opts && opts.body]);
@@ -39,6 +39,7 @@ const check = (ok, msg) => { if (!ok) { failed++; console.error('FAIL', msg); } 
 
 (async () => {
   await wait(50);
+  check(w.localStorage.getItem('rilla_token') === 'tok' && !w.location.hash && calls.every((c) => !c[0].includes('t=tok')), 'sign-in link token comes from the URL fragment, is stored and is cleared from the address bar');
   check(['For you', 'Near me', 'Plan', 'Places', 'Saved', 'Live conditions', 'You'].every((n) => tab(n)), 'all seven tabs are shown');
   check(tab('For you').getAttribute('aria-pressed') === 'true' && calls.some((c) => c[0].startsWith('/api/foryou')), 'opens on For you and asks the taste model');
   check(text().includes('Cafe A') && text().includes('trained on 6') && text().includes('Likes food') && text().includes('Less into event'), 'For you shows the item and what was learned');

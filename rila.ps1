@@ -31,10 +31,10 @@ function Wait-Ready {
 
 function Open-App {
   $out = docker compose exec -T api python -m app.cli link $Name
-  $line = $out | Where-Object { $_ -match "\?t=" } | Select-Object -Last 1
+  $line = $out | Where-Object { $_ -match "#t=" } | Select-Object -Last 1
   if (-not $line) { Fail "Could not get a sign-in link. Check:  .\rila status" }
-  $token = ($line -split "\?t=")[1].Trim()
-  Start-Process ("http://localhost:$Port/?t=" + $token)
+  $token = ($line -split "#t=")[1].Trim()
+  Start-Process ("http://localhost:$Port/#t=" + $token)
   Say "Opened Rila in your browser as '$Name'."
 }
 

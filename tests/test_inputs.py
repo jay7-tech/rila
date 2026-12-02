@@ -162,7 +162,8 @@ def test_upload_is_deleted_even_when_reading_fails(session, user, monkeypatch, t
         raise RuntimeError("decoder crashed")
 
     monkeypatch.setattr(worker.local_src, "ingest_file", boom)
-    worker.enqueue(session, user, "file:x", kind="file", payload=str(path))
+    j = worker.enqueue(session, user, "file:x", kind="file", payload=str(path))
+    j.max_attempts = 1  # final failure: with retries left the file is kept until the last attempt
     session.commit()
     job = worker.claim_next(session)
     worker.run_job(session, job, NOW)

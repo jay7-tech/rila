@@ -1,12 +1,24 @@
+# secrets and local config: never commit these
 .env
+.env.*
+!.env.example
+cookies/
+*.pem
+*.key
+_interview_notes.md
+
+# python
 __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
 venv/
+
+# local data and caches
 data/
 *.db
 *.mp4
 *.mp3
-cookies/
-.env.example/
+chroma_db/
+eval/.llm_cache/
+node_modules/

@@ -54,7 +54,8 @@ def test_unexpected_error_does_not_crash_or_leak_details(session, user, monkeypa
     def boom(url):
         raise RuntimeError("secret stack detail")
     patch_pipeline(monkeypatch, boom)
-    worker.enqueue(session, user, "https://youtu.be/a")
+    j = worker.enqueue(session, user, "https://youtu.be/a")
+    j.max_attempts = 1  # no retry: this test is about the final failure message
     session.commit()
     job = worker.claim_next(session)
     worker.run_job(session, job, NOW)

@@ -27,7 +27,8 @@ def test_requires_token(client):
 
 
 def test_me_and_token_in_query(client, user):
-    assert client.get(f"/api/me?t={user.token}").json()["name"] == "Asha"
+    assert client.get("/api/me", headers={"X-Rilla-Token": user.token}).json()["name"] == "Asha"
+    assert client.get(f"/api/me?t={user.token}").status_code == 401  # tokens in the URL are not accepted
 
 
 def test_near_ranks_and_hides_expired(client, session, user, h, monkeypatch):

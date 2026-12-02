@@ -74,7 +74,7 @@ def cmd_make_user(args) -> int:
     with _db() as session:
         user = users_svc.create_user(session, None, args.name)
         session.commit()
-        print(f"Created {args.name}.\nSign-in link (keep it private):\n{get_settings().public_url}/?t={user.token}")
+        print(f"Created {args.name}.\nSign-in link (keep it private):\n{get_settings().public_url}/#t={user.token}")
     return 0
 
 
@@ -88,8 +88,10 @@ def cmd_link(args) -> int:
         user = session.scalars(select(User).where(func.lower(User.name) == args.name.strip().lower()).order_by(User.id)).first()
         if user is None:
             user = users_svc.create_user(session, None, args.name)
-            session.commit()
-        print(f"{get_settings().public_url}/?t={user.token}")
+        else:
+            users_svc.rotate_token(session, user)  # tokens are stored hashed: an existing user gets a fresh link
+        session.commit()
+        print(f"{get_settings().public_url}/#t={user.token}")
     return 0
 
 

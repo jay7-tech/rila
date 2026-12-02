@@ -6,6 +6,14 @@
   var state = { view: 'foryou', feed: null, query: '', cat: 'all', radius: 3000, sel: null, items: [], loc: null, place: 'Gokarna', briefing: null, msg: '', minutes: 180, plan: null, places: [] };
   var token = null, map = null, layer = null, markers = {};
 
+  // Sign-in links look like /#t=TOKEN. A URL fragment is never sent to the server, so the token stays out of access
+  // logs and Referer headers. Old /?t=TOKEN links still work once and are cleaned from the address bar.
+  var linkToken = null;
+  try {
+    var hashMatch = /(?:^#|&)t=([^&]+)/.exec(location.hash || "");
+    linkToken = hashMatch ? decodeURIComponent(hashMatch[1]) : new URLSearchParams(location.search).get('t');
+  } catch (e) { linkToken = null; }
+
   var share = null;
   try {
     var sp = new URLSearchParams(location.search);
@@ -14,8 +22,7 @@
   } catch (e) { share = null; }
 
   try {
-    var q = new URLSearchParams(location.search).get('t');
-    if (q) { localStorage.setItem('rilla_token', q); history.replaceState(null, '', location.pathname); }
+    if (linkToken) { localStorage.setItem('rilla_token', linkToken); history.replaceState(null, '', location.pathname); }
     token = localStorage.getItem('rilla_token');
   } catch (e) { token = null; }
 

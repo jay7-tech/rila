@@ -28,12 +28,12 @@ def use_session(session, monkeypatch):
     return session
 
 
-def test_link_creates_once_and_is_case_insensitive(use_session, capsys):
+def test_link_reuses_the_user_and_rotates_the_link(use_session, capsys):
     assert cli.main(["link", "Suresh"]) == 0
     first = capsys.readouterr().out.strip().splitlines()[-1]
-    assert "/?t=" in first
+    assert "/#t=" in first  # fragment, never sent to the server
     assert cli.main(["link", "suresh"]) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == first
+    assert capsys.readouterr().out.strip().splitlines()[-1] != first  # tokens are stored hashed: a repeat gives a fresh link
     assert len(list(use_session.scalars(select(User).where(User.name.ilike("suresh"))))) == 1
 
 

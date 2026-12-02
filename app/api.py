@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import time
 import uuid
@@ -9,10 +10,10 @@ from collections import defaultdict, deque
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -25,7 +26,7 @@ from .services import demo as demo_svc
 from .services import places as places_svc
 from .services import query as q
 from .services import users as users_svc
-from .services.worker import enqueue
+from .services.worker import enqueue, queue_stats
 from .sources.safeurl import UrlRejected, validate_url
 
 MAX_QUEUED = 5
@@ -36,9 +37,10 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 def current_user(
     db: Session = Depends(get_db),
     x_rilla_token: Optional[str] = Header(default=None),
-    t: Optional[str] = Query(default=None),
 ) -> User:
-    user = users_svc.get_by_token(db, x_rilla_token or t or "")
+    """The token travels only in the X-Rilla-Token header. A ?t= query parameter would end up in server logs,
+    browser history and Referer headers, so the API no longer accepts it."""
+    user = users_svc.get_by_token(db, x_rilla_token or "")
     if user is None:
         raise HTTPException(status_code=401, detail="Sign in first.")
     return user
@@ -97,14 +99,54 @@ def _check_queue(db: Session, user: User) -> None:
         raise HTTPException(status_code=429, detail=f"You already have {MAX_QUEUED} items in the queue. Try again in a minute.")
 
 
+access_log = logging.getLogger("rila.access")
+
+
 def create_app(lifespan=None) -> FastAPI:
     app = FastAPI(title="Rila", version="0.2.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next):
+        """One structured line per API call: method, path (never the query string), status, milliseconds."""
+        start = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            if request.url.path.startswith("/api/"):
+                access_log.info("request", extra={"method": request.method, "path": request.url.path, "status": status,
+                                                  "ms": round((time.perf_counter() - start) * 1000, 1)})
+
     signup_limit, submit_limit = RateLimit(10, 3600), RateLimit(30, 600)
     feedback_limit = RateLimit(300, 600)
 
     @app.get("/api/health")
     def health():
         return {"ok": True}
+
+    @app.get("/api/metrics", response_class=PlainTextResponse)
+    def metrics(request: Request, db: Session = Depends(get_db)):
+        """Prometheus text format: queue depth, failures, job time. Set METRICS_TOKEN to require it (Bearer header)."""
+        token = get_settings().metrics_token
+        if token:
+            given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            if not hmac.compare_digest(given.encode(), token.encode()):
+                raise HTTPException(status_code=401, detail="Metrics need a token.")
+        st = queue_stats(db)
+        lines = ["# TYPE rila_jobs gauge"]
+        lines += [f'rila_jobs{{status="{k}"}} {v}' for k, v in st["by_status"].items()]
+        lines += [
+            "# TYPE rila_oldest_queued_seconds gauge", f"rila_oldest_queued_seconds {st['oldest_queued_seconds']:.1f}",
+            "# TYPE rila_avg_job_seconds gauge", f"rila_avg_job_seconds {st['avg_job_seconds']:.2f}",
+            "# TYPE rila_jobs_done_last_hour gauge", f"rila_jobs_done_last_hour {st['done_last_hour']}",
+            "# TYPE rila_jobs_failed_last_hour gauge", f"rila_jobs_failed_last_hour {st['failed_last_hour']}",
+            "# TYPE rila_jobs_retrying gauge", f"rila_jobs_retrying {st['retrying']}",
+            "# TYPE rila_items gauge", f"rila_items {db.scalar(select(func.count()).select_from(Item)) or 0}",
+            "# TYPE rila_users gauge", f"rila_users {db.scalar(select(func.count()).select_from(User)) or 0}",
+        ]
+        return "\n".join(lines) + "\n"
 
     @app.get("/api/config")
     def public_config():
@@ -188,7 +230,7 @@ def create_app(lifespan=None) -> FastAPI:
     @app.post("/api/demo")
     def add_demo(body: DemoIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
         """Add sample places and offers around the given point (or the last known location) so every screen can be tried."""
-        feedback_limit.check(user.token)
+        feedback_limit.check(f"u{user.id}")
         centre = (body.lat, body.lon) if body.lat is not None and body.lon is not None else None
         return {"added": demo_svc.seed_demo(db, user, utcnow(), centre)}
 
@@ -207,7 +249,7 @@ def create_app(lifespan=None) -> FastAPI:
         item = db.get(Item, item_id)
         if item is None or item.user_id != user.id:
             raise HTTPException(status_code=404, detail="Not found")
-        feedback_limit.check(user.token)
+        feedback_limit.check(f"u{user.id}")
         db.add(Event(user_id=user.id, item_id=item.id, action=body.action, category=item.category, creator=item.creator))
         if body.action == "visit":
             item.visited = True
@@ -241,7 +283,7 @@ def create_app(lifespan=None) -> FastAPI:
 
     @app.post("/api/submit", status_code=202)
     def submit(body: SubmitIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-        submit_limit.check(user.token)
+        submit_limit.check(f"u{user.id}")
         try:
             url = validate_url(body.url, get_settings().allowed_hosts)
         except UrlRejected as e:
@@ -253,7 +295,7 @@ def create_app(lifespan=None) -> FastAPI:
 
     @app.post("/api/submit/text", status_code=202)
     def submit_text(body: TextIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-        submit_limit.check(user.token)
+        submit_limit.check(f"u{user.id}")
         _check_queue(db, user)
         job = enqueue(db, user, "text", kind="text", payload=body.text.strip())
         db.commit()
@@ -266,7 +308,7 @@ def create_app(lifespan=None) -> FastAPI:
     ):
         """A video, audio clip or screenshot. Checked with ffprobe (not the file name), stored under a random
         name, and deleted by the worker as soon as it has been read."""
-        submit_limit.check(user.token)
+        submit_limit.check(f"u{user.id}")
         st = get_settings()
         limit = st.max_upload_mb * 1024 * 1024
         declared = request.headers.get("content-length")

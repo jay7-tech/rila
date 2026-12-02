@@ -25,7 +25,10 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     telegram_id: Mapped[Optional[int]] = mapped_column(BigInteger, unique=True, nullable=True)
     name: Mapped[str] = mapped_column(String(120), default="")
-    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Only the SHA-256 of the sign-in token is stored. `token` below is NOT a column: it holds the plaintext on the one
+    # instance that just created or rotated it, so the caller can show it to the user once.
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token = None
     last_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     last_lon: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     interests: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -120,6 +123,15 @@ class Job(Base):
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Durable-queue bookkeeping: who holds the job, when it last proved it was alive, and how often it was tried.
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    run_after: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)  # do not start before this (retry backoff)
+    locked_by: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (Index("ix_jobs_status_run_after", "status", "run_after"),)
 
 
 class GeoCache(Base):

@@ -38,6 +38,12 @@ class Settings:
     uploads_dir: str
     open_signup: bool  # anyone may create a web account (off unless you turn it on)
     allowed_hosts: tuple  # video sites accepted by /api/submit
+    worker_concurrency: int  # jobs one worker process runs at once
+    job_lease_seconds: int  # a running job with no heartbeat for this long is taken back
+    job_max_attempts: int
+    metrics_token: str  # if set, /api/metrics needs it
+    log_format: str  # json | text
+    log_level: str
 
 
 def get_settings() -> Settings:
@@ -73,4 +79,10 @@ def get_settings() -> Settings:
         allowed_hosts=tuple(h.strip().lower() for h in e(
             "ALLOWED_HOSTS", "instagram.com,youtube.com,youtu.be,facebook.com,fb.watch,x.com,twitter.com,tiktok.com"
         ).split(",") if h.strip()),
+        worker_concurrency=max(1, int(e("WORKER_CONCURRENCY", "1"))),
+        job_lease_seconds=max(30, int(e("JOB_LEASE_SECONDS", "120"))),
+        job_max_attempts=max(1, int(e("JOB_MAX_ATTEMPTS", "3"))),
+        metrics_token=e("METRICS_TOKEN", "").strip(),
+        log_format="text" if e("LOG_FORMAT", "json").strip().lower() == "text" else "json",
+        log_level=e("LOG_LEVEL", "INFO").strip().upper(),
     )

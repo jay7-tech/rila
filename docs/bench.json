@@ -1,0 +1,112 @@
+{
+  "runs": [
+    {
+      "when": "2026-12-02T11:53:15+00:00",
+      "mode": "in-process (FastAPI TestClient, no network)",
+      "database": "SQLite",
+      "python": "3.13.18",
+      "platform": "Linux-6.18.44-fc-v1098-x86_64-with-glibc2.39",
+      "cpus": 2,
+      "items_in_database": 10,
+      "semantic_search_leg_used": false,
+      "endpoints": {
+        "/api/near": {
+          "calls": 100,
+          "first_call_ms": 33.82,
+          "p50_ms": 7.22,
+          "p95_ms": 10.19,
+          "mean_ms": 7.51,
+          "min_ms": 5.73,
+          "max_ms": 12.86,
+          "results_per_call": 9
+        },
+        "/api/search": {
+          "calls": 100,
+          "first_call_ms": 6.53,
+          "p50_ms": 5.82,
+          "p95_ms": 8.47,
+          "mean_ms": 6.07,
+          "min_ms": 3.84,
+          "max_ms": 14.95,
+          "results_per_call": 1.8
+        }
+      },
+      "metrics": {
+        "jobs_done": 0,
+        "avg_job_seconds": null
+      }
+    },
+    {
+      "when": "2026-12-02T11:53:32+00:00",
+      "mode": "in-process (FastAPI TestClient, no network)",
+      "database": "SQLite",
+      "python": "3.13.18",
+      "platform": "Linux-6.18.44-fc-v1098-x86_64-with-glibc2.39",
+      "cpus": 2,
+      "items_in_database": 1010,
+      "semantic_search_leg_used": false,
+      "endpoints": {
+        "/api/near": {
+          "calls": 100,
+          "first_call_ms": 62.82,
+          "p50_ms": 65.54,
+          "p95_ms": 129.05,
+          "mean_ms": 74.4,
+          "min_ms": 51.35,
+          "max_ms": 241.96,
+          "results_per_call": 20
+        },
+        "/api/search": {
+          "calls": 100,
+          "first_call_ms": 108.82,
+          "p50_ms": 75.68,
+          "p95_ms": 135.04,
+          "mean_ms": 80.5,
+          "min_ms": 32.26,
+          "max_ms": 209.95,
+          "results_per_call": 7.4
+        }
+      },
+      "metrics": {
+        "jobs_done": 0,
+        "avg_job_seconds": null
+      }
+    },
+    {
+      "when": "2026-12-02T11:55:02+00:00",
+      "mode": "in-process (FastAPI TestClient, no network)",
+      "database": "SQLite",
+      "python": "3.13.18",
+      "platform": "Linux-6.18.44-fc-v1098-x86_64-with-glibc2.39",
+      "cpus": 2,
+      "items_in_database": 5010,
+      "semantic_search_leg_used": false,
+      "endpoints": {
+        "/api/near": {
+          "calls": 100,
+          "first_call_ms": 289.54,
+          "p50_ms": 351.66,
+          "p95_ms": 502.62,
+          "mean_ms": 359.15,
+          "min_ms": 250.55,
+          "max_ms": 741.64,
+          "results_per_call": 20
+        },
+        "/api/search": {
+          "calls": 100,
+          "first_call_ms": 341.74,
+          "p50_ms": 433.57,
+          "p95_ms": 647.47,
+          "mean_ms": 444.14,
+          "min_ms": 152.08,
+          "max_ms": 950.26,
+          "results_per_call": 7.4
+        }
+      },
+      "metrics": {
+        "jobs_done": 0,
+        "avg_job_seconds": null
+      }
+    }
+  ]
+}
