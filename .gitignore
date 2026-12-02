@@ -6,6 +6,7 @@ cookies/
 *.pem
 *.key
 _interview_notes.md
+docs/DEMO.md
 
 # python
 __pycache__/
