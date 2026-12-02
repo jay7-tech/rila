@@ -45,12 +45,16 @@ def png_bytes():
 
 # ---- sign-up without Telegram ------------------------------------------------------------------
 
-def test_signup_is_closed_by_default(client):
+def test_signup_is_closed_by_default(client, monkeypatch):
+    # The Docker test container loads the developer's own .env, so clear anything that opens sign-up.
+    monkeypatch.delenv("INVITE_CODE", raising=False)
+    monkeypatch.delenv("OPEN_SIGNUP", raising=False)
     assert client.get("/api/config").json()["signup"] == "closed"
     assert client.post("/api/signup", json={"name": "Ravi"}).status_code == 403
 
 
 def test_signup_with_invite_code(client, monkeypatch):
+    monkeypatch.delenv("OPEN_SIGNUP", raising=False)  # the Docker test container loads the developer's own .env
     monkeypatch.setenv("INVITE_CODE", "letmein")
     assert client.get("/api/config").json()["signup"] == "invite"
     assert client.post("/api/signup", json={"name": "Ravi", "code": "wrong"}).status_code == 403
