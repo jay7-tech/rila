@@ -202,6 +202,19 @@ def create_app(lifespan=None) -> FastAPI:
         ]
         return "\n".join(lines) + "\n"
 
+    @app.get("/api/live/status")
+    def live_status(db: Session = Depends(get_db)):
+        """What this instance can actually do, so the page does not offer what it cannot deliver."""
+        st = get_settings()
+        now = utcnow()
+        last = db.scalar(select(func.max(Job.heartbeat_at)))
+        return {
+            "ingest_enabled": st.ingest_enabled,
+            "discovery_enabled": st.watch_interval_seconds > 0,
+            "worker_seen_seconds_ago": round((now - last).total_seconds()) if last else None,
+            "queued": db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0,
+        }
+
     @app.get("/api/config")
     def public_config():
         st = get_settings()
@@ -351,6 +364,13 @@ def create_app(lifespan=None) -> FastAPI:
         Rate limited per client, and the URL goes through the same allow-list and SSRF check as every
         other submission.
         """
+        if not get_settings().ingest_enabled:
+            # A serving-only deployment (no worker) would queue this and never process it. Saying so
+            # is better than accepting a link that silently disappears.
+            raise HTTPException(
+                status_code=503,
+                detail="This instance serves the corpus but does not process video. Ingestion runs elsewhere.",
+            )
         key = client_key(request)
         public_submit_limit.check(key)
         try:

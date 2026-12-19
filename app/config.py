@@ -44,6 +44,7 @@ class Settings:
     metrics_token: str  # if set, /api/metrics needs it
     log_format: str  # json | text
     watch_interval_seconds: int  # how often the worker checks for due watches; 0 disables discovery
+    ingest_enabled: bool  # false on a serving-only deployment with no worker behind it
     log_level: str
 
 
@@ -85,6 +86,7 @@ def get_settings() -> Settings:
         job_max_attempts=max(1, int(e("JOB_MAX_ATTEMPTS", "3"))),
         metrics_token=e("METRICS_TOKEN", "").strip(),
         watch_interval_seconds=max(0, int(e("WATCH_INTERVAL_SECONDS", "300"))),
+        ingest_enabled=e("INGEST_ENABLED", "1").strip().lower() not in ("0", "false", "no"),
         log_format="text" if e("LOG_FORMAT", "json").strip().lower() == "text" else "json",
         log_level=e("LOG_LEVEL", "INFO").strip().upper(),
     )

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -30,6 +31,43 @@ def _db():
     s = get_settings()
     init_db(s.database_url, migrate=s.run_migrations)
     return SessionLocal()
+
+
+def _redact(text: str) -> str:
+    """Strip the password out of anything derived from a connection string before printing it."""
+    return re.sub(r"(//[^:/@\s]+):[^@/\s]+@", r"\1:***@", text)
+
+
+def _db_target(url: str) -> str:
+    """host/database, no credentials, so an error line can say where it was trying to go."""
+    m = re.search(r"@([^/?\s]+)/?([^?\s]*)", url or "")
+    if not m:
+        return (url or "").split("://")[0] or "unknown"
+    return f"{m.group(1)}/{m.group(2)}" if m.group(2) else m.group(1)
+
+
+def _db_hints(message: str) -> list:
+    """Turn the common connection failures into the actual next action."""
+    low = (message or "").lower()
+    hints = []
+    if "password authentication failed" in low or "no password supplied" in low:
+        hints.append("The password is wrong or was truncated when copied. Copy the whole connection string again.")
+    if "could not translate host name" in low or "name or service not known" in low or "nodename nor servname" in low:
+        hints.append("The host name did not resolve. Check for a typo, or a stray '<' or '>' around the URL.")
+    if "timeout expired" in low or "timed out" in low or "connection refused" in low:
+        hints.append("Could not reach the server. A suspended Neon compute wakes on the first try: run it again.")
+        hints.append("If it keeps timing out, your network may block outbound 5432. Try the pooled host "
+                     "(the one with '-pooler') or a different network.")
+    if "ssl" in low and "required" in low:
+        hints.append("The server wants SSL. Keep '?sslmode=require' on the end of the URL.")
+    if "channel_binding" in low:
+        hints.append("Drop '&channel_binding=require' from the URL; this client does not support it.")
+    if "does not exist" in low and "database" in low:
+        hints.append("That database name does not exist on the server. Neon's default is 'neondb'.")
+    if not hints:
+        hints.append("Run the same URL through: --entrypoint python api -c \"import os,sqlalchemy as sa;"
+                     " sa.create_engine(os.environ['DATABASE_URL']).connect()\" for the raw error.")
+    return hints
 
 
 def cmd_doctor(_args) -> int:
@@ -61,9 +99,14 @@ def cmd_doctor(_args) -> int:
 
         with _db() as session:
             session.execute(text("select 1"))
-        line("database", True, s.database_url.split("@")[-1].split("://")[0])
+        line("database", True, _db_target(s.database_url))
     except Exception as e:
-        line("database", False, type(e).__name__)
+        # The exception class alone ("OperationalError") says nothing about what to fix, and the
+        # message carries the password, so it cannot simply be printed either.
+        line("database", False, f"{type(e).__name__} connecting to {_db_target(s.database_url)}")
+        print(f"     {_redact(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))}")
+        for hint in _db_hints(str(e)):
+            print(f"     -> {hint}")
     print("\nReady." if ok else "\nFix the FAIL lines above, then run doctor again.")
     return 0 if ok else 1
 

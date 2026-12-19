@@ -10,8 +10,17 @@ need a Groq key: it only checks that the image boots, serves the page and answer
 param([int]$Port = 7861, [switch]$KeepRunning)
 
 $ErrorActionPreference = "Stop"
+# PowerShell 7.3+ turns a native command's non-zero exit into a terminating error, which makes
+# "remove the container if it happens to exist" fatal on the very first run. Exit codes are checked
+# explicitly below instead.
+$PSNativeCommandUseErrorActionPreference = $false
+
 $root = Split-Path -Parent $PSScriptRoot
 $name = "rila-space-test"
+
+function Remove-TestContainer {
+    docker rm -f $name *> $null
+}
 
 Push-Location $root
 try {
@@ -19,7 +28,7 @@ try {
   docker build -f deploy/space/Dockerfile -t rila-space:test .
   if ($LASTEXITCODE -ne 0) { throw "The Space image did not build. Hugging Face would fail the same way." }
 
-  docker rm -f $name 2>$null | Out-Null
+  Remove-TestContainer
   Write-Host "Starting it on port $Port..."
   # A Space has no persistent database, so this proves the image boots without one.
   docker run -d --name $name -p "${Port}:7860" `
@@ -27,6 +36,7 @@ try {
     -e "PUBLIC_URL=http://localhost:$Port" `
     -e "WATCH_INTERVAL_SECONDS=0" `
     rila-space:test | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not start the container. Is port $Port already in use? Pass -Port <other>." }
 
   Write-Host "Waiting for it to come up..."
   $up = $false
@@ -65,7 +75,7 @@ try {
 finally {
   Pop-Location
   if (-not $KeepRunning) {
-    docker rm -f $name 2>$null | Out-Null
+    Remove-TestContainer
     Write-Host "(test container removed; pass -KeepRunning to leave it up)"
   }
 }

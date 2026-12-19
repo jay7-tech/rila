@@ -286,3 +286,20 @@ def test_run_due_watches_queues_through_the_job_table(session, monkeypatch):
     assert worker_svc.run_due_watches(session, NOW) == 2
     assert session.query(Job).count() == 2
     assert worker_svc.run_due_watches(session, NOW) == 0   # not due again
+
+
+def test_serving_only_instance_refuses_submissions_rather_than_queueing_them(session, monkeypatch):
+    """On a host with no worker, accepting a link would queue it forever with no sign to the user."""
+    from app.models import Job
+    monkeypatch.setenv("INGEST_ENABLED", "0")
+    c = TestClient(create_app())
+    r = c.post("/api/live/submit", json={"url": "https://www.youtube.com/shorts/abcdefghijk"})
+    assert r.status_code == 503 and "does not process video" in r.json()["detail"]
+    assert session.query(Job).count() == 0
+    assert c.get("/api/live/status").json()["ingest_enabled"] is False
+
+
+def test_status_reports_what_the_instance_can_do(session, user):
+    body = TestClient(create_app()).get("/api/live/status").json()
+    assert body["ingest_enabled"] is True
+    assert set(body) == {"ingest_enabled", "discovery_enabled", "worker_seen_seconds_ago", "queued"}

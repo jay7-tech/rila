@@ -17,6 +17,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# git writes progress to stderr, which PowerShell 7.3+ would otherwise treat as a fatal error.
+$PSNativeCommandUseErrorActionPreference = $false
+
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Target) { $Target = Join-Path (Split-Path -Parent $root) "rila-space" }
 
@@ -85,6 +88,7 @@ try {
     }
     Write-Host "Pushing. Username = your Hugging Face username, password = an access token with write scope."
     git push -u origin main
+    if ($LASTEXITCODE -ne 0) { throw "Push failed. Check the Space URL and that your token has write scope." }
     Write-Host "Pushed. The Space builds now; first build takes 10-15 minutes."
   } else {
     Write-Host ""

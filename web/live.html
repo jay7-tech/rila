@@ -377,6 +377,18 @@
     }, 3000);
   }
 
+  // A serving-only deployment has no worker, so the contribute box must not pretend otherwise.
+  fetch('/api/live/status').then(function (r) { return r.json(); }).then(function (st) {
+    if (st.ingest_enabled) return;
+    sgo.disabled = true;
+    su.disabled = true;
+    su.placeholder = 'Ingestion runs elsewhere';
+    document.querySelector('.addp').textContent =
+      'This instance serves the corpus but does not process video: transcription needs more memory ' +
+      'than the free tier has. Videos are ingested from a machine running the full stack, and show ' +
+      'up here within minutes.';
+  }).catch(function () { /* leave the form as it is if status cannot be read */ });
+
   sf.addEventListener('submit', function (e) {
     e.preventDefault();
     var url = su.value.trim();

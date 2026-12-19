@@ -1,0 +1,20 @@
+# Serving-only dependencies for the Render free tier (512 MB).
+# Omitted on purpose, and why:
+#   fastembed      - onnxruntime + a 130 MB model; search falls back to BM25F without it
+#   faster-whisper - speech, only needed to ingest
+#   yt-dlp         - downloading, only needed to ingest
+#   Pillow         - frame handling, only needed to ingest
+#   python-telegram-bot - the bot role does not run here
+fastapi>=0.111
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0.30
+psycopg2-binary>=2.9.9
+alembic>=1.13
+pgvector>=0.3
+httpx>=0.27
+groq>=0.9
+rapidfuzz>=3.9
+pydantic>=2.7
+python-multipart>=0.0.9
+python-dotenv>=1.0
+mcp>=2.3

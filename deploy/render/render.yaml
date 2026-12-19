@@ -1,0 +1,25 @@
+# Render Blueprint. In the Render dashboard: New -> Blueprint -> point it at this repo.
+# Secrets are NOT in here: sync:false means Render asks you for the value once, in the dashboard.
+services:
+  - type: web
+    name: rila-live
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL        # your Neon connection string
+        sync: false
+      - key: GROQ_API_KEY        # only used if something triggers extraction; harmless here
+        sync: false
+      - key: PUBLIC_URL          # https://<service-name>.onrender.com
+        sync: false
+      - key: METRICS_TOKEN
+        generateValue: true
+      - key: INVITE_CODE
+        generateValue: true
+      - key: RUN_MIGRATIONS
+        value: "0"               # migrations are run from your machine, not by the web service
+      - key: WATCH_INTERVAL_SECONDS
+        value: "0"               # no worker here, so discovery must not run
