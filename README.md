@@ -1,20 +1,100 @@
 <p align="center"><img src="web/logo.svg" alt="Rila" width="180"></p>
 
-# Rila
+# Rila — video grounding for language models
 
 [![ci](https://github.com/jay7-tech/rila/actions/workflows/ci.yml/badge.svg)](https://github.com/jay7-tech/rila/actions/workflows/ci.yml)
 
-**Rila turns the short videos you watch into a private, searchable map of places and offers.** Send it a reel or short link, an uploaded clip, a screenshot or pasted text, in any language. It listens (language detected automatically), reads the words on screen, extracts venues, prices and offer windows, proves each one with a quote and timestamp from the source, puts it on a map, and brings it back when you are near, when it is about to end, or when you search for it.
+**Language models are blind to the last few hours. Short-form video is not.**
 
-> **Demo:** a recorded walkthrough is not added yet (`docs/demo.gif`). Run it yourself in two commands, see [Run it](#run-it).
+A flooded underpass, a cancelled train, a queue around the block — someone posts a reel about it long
+before it reaches a news site or a blog, which is where retrieval-augmented models go looking. The
+reason nobody grounds a model on that footage is obvious: a reel is unverified, often recycled, and
+sometimes staged.
 
-## What is different
+Rila is the layer that makes it citable. It reads recent video — speech and on-screen text, any
+language — keeps only claims it can match to words that were demonstrably said, and scores each one by
+how many **independent uploaders** said the same thing. The output is structured claims with their
+proof attached, exposed over REST and as an **MCP server**, so a model can call it mid-generation.
 
-- **Every item carries its proof.** The model must quote the source; a deterministic check (fuzzy match, no model) confirms the quote really appears in the caption, the speech or the on-screen text, and keeps its timestamp. Items it cannot prove are dropped and counted.
-- **Facts are checked in code, not trusted.** Price numbers must appear in the source; an end date the creator spelled out ("till 30 Nov", "until Sunday") overrides the model's date arithmetic.
-- **A confidence you can inspect.** Each item has a 0-1 reliability score built from named parts (quote found, how it was seen, map pin, creator track record, repeat mentions), shown in the app.
-- **Retrieval and taste are real ML, small and explainable:** BM25F + dense vectors fused with Reciprocal Rank Fusion and diversified with MMR; an online logistic-regression taste model trained from your likes, visits and hides.
-- **Built to be run:** durable Postgres job queue with leases, retries and metrics; Docker Compose; migrations; CI against the production database image.
+```
+GET /api/ask?q=is+the+metro+running
+```
+```jsonc
+{ "claim": "Purple line metro delayed at Indiranagar, huge crowd on the platform",
+  "status": "corroborated", "confidence": 0.72, "independent_sources": 3,
+  "citations": [ { "quote": "trains are not moving at Indiranagar",
+                   "deep_link": "https://youtu.be/…?t=15", "heard_in": "speech",
+                   "creator": "metrodaily", "observed_at": "2026-12-19T14:02:00" } ] }
+```
+
+## How it decides what to believe
+
+Four ideas, all in `app/live/corroborate.py`, all unit-tested without a GPU or a network:
+
+1. **Nothing is kept that cannot be quoted.** The extractor must return a verbatim quote; a
+   deterministic fuzzy check then confirms the quote really occurs in the transcript, the on-screen
+   text or the caption, and records *which* and at what second. Unprovable claims are dropped and
+   counted.
+2. **Independent uploaders, not videos.** Confidence saturates in the number of distinct creators —
+   one account posting the same thing three times stays at one source, because re-uploads are the
+   commonest way a false claim counterfeits corroboration.
+3. **Contradiction is not support.** Two clips about one event quoting "200 people" and "2000 people"
+   mark the finding *disputed* and halve its confidence rather than reinforcing each other.
+4. **Topic-aware decay.** Traffic is stale in three hours; a shop opening is not. A single global
+   half-life either buries live incidents or keeps dead ones alive, so each finding decays at its
+   topic's rate (`app/live/topics.py`), classified in code rather than by a model so the label is
+   stable across re-runs and free to compute on every request.
+5. **No prose.** The service never summarises in its own words. A grounding service that writes
+   inserts a second unverifiable generation step between the video and the answer; the caller gets
+   claims, confidence and the exact words said, and does its own writing.
+
+Evidence spoken aloud or shown on screen outranks a caption, which costs nothing to write. Confidence
+decays with a six-hour half-life, because "the road is flooded" is worthless tomorrow. Creator track
+record is the share of that uploader's past claims that survived the quote check, smoothed toward
+neutral so a new account is not punished for being new.
+
+## The surface
+
+| | |
+|---|---|
+| `/live` | public page: a briefing, a question box, verdict buttons, and a box to contribute a link |
+| `GET /api/digest` | the briefing: findings grouped by topic, ordered by confidence × how much the topic matters |
+| `GET /api/ask?q=` | corroborated findings for a question |
+| `GET /api/live` | everything corroborated lately, no question needed |
+| `POST /api/live/submit` | add a public video to the shared corpus (rate limited, SSRF-checked) |
+| `POST /api/live/feedback` | mark a claim accurate or wrong; this is what trains creator track record |
+| `GET /api/live/creators` | every creator's learned score, with the counts behind it |
+| `GET/POST/DELETE /api/watches` | standing searches that keep the corpus current (writes need the admin token) |
+| MCP | `ask_live`, `whats_happening`, `check_claim` — stdio or streamable HTTP |
+
+### Keeping itself current
+
+Nothing useful happens if a human has to paste every link, so `app/live/discover.py` runs searches
+through yt-dlp (no API key, no quota), filters to recent short clips, remembers every URL it has
+already offered, and queues the rest through the normal job queue. A **watch** is a standing search
+the worker re-runs on a schedule:
+
+```
+docker compose exec api python -m app.cli live-watch add "traffic" --place Bengaluru --every 60
+docker compose exec api python -m app.cli live-watch list
+docker compose exec api python -m app.cli live-discover "flooding Bengaluru" --queue
+docker compose exec api python -m app.cli live-digest --hours 24
+```
+
+Discovery only produces candidate URLs; downloads go through the queue, so a search that suddenly
+returns fifty clips queues its cap and records the rest as seen rather than melting the worker.
+
+### Learning who to trust
+
+Creator track record starts at a neutral 0.5 and is learned from two signals: the share of a
+creator's claims that survived the quote check, and reader verdicts from the page. Verdicts get a
+weaker prior and a faster ramp, because the two measure different things — passing the quote check
+only proves the creator really said what was extracted, while a verdict says whether it was true. A
+creator with a perfect quote-check record and six verdicts of "wrong" is a reliable narrator of false
+things, and scores 0.29 rather than 0.44.
+
+Rila also remains a private map of places and offers you have saved — that pipeline is unchanged and
+is what feeds the corpus. See [Technical reference](#technical-reference).
 
 ## Architecture
 
@@ -26,6 +106,7 @@ flowchart LR
   end
   PWA -->|"REST + X-Rilla-Token"| API
   BOT --> API
+  MCP["Any LLM via MCP<br/>ask_live · check_claim"] --> API
   subgraph Rila
     API["API (FastAPI)"] -->|"enqueue job"| DB[("Postgres 16<br/>PostGIS + pgvector")]
     W["Worker (scale with --scale worker=N)"] -->|"claim: FOR UPDATE SKIP LOCKED"| DB
@@ -36,6 +117,8 @@ flowchart LR
     GEO --> DB
     API --> SRCH["Search<br/>BM25F + dense, RRF, MMR"]
     API --> TASTE["Taste model<br/>online logistic regression"]
+    API --> CORR["Corroboration<br/>cluster claims, count independent uploaders"]
+    CORR --> DB
     API --> PLAN["Planner<br/>cheapest insertion + 2-opt"]
     SRCH --> DB
     TASTE --> DB
@@ -56,6 +139,8 @@ Code map: `app/sources` (safe links, uploads) → `app/perception` (speech, fram
 
 ## Run it
 
+Live deployment (free, no card): see [deploy/DEPLOY.md](deploy/DEPLOY.md).
+
 Requirements: Docker Desktop. On Windows there is a one-command launcher.
 
 ```
@@ -73,6 +158,13 @@ docker compose exec api python -m app.cli doctor                  # checks every
 docker compose exec api python -m app.cli make-user "Your Name"   # prints your sign-in link
 docker compose exec api python -m app.cli demo "Your Name"        # sample data
 ```
+
+Then open **http://localhost:8000/live**. To fill the corpus immediately with clearly-labelled demo
+claims (they exercise all four confidence states), run
+`docker compose exec api python -m app.cli live-demo "Your Name"`. For real claims, put public short
+links in a file and run `python -m app.cli batch links.txt` — roughly a minute or two per clip on CPU.
+
+The MCP server: `python -m app.live.mcp_server` for stdio, or `--http` to serve it on `/mcp`.
 
 Other launcher commands: `.\rila status`, `logs`, `restart`, `test`, `eval`, `label`, `public`, `down`; `.\rila help` lists all.
 Scale processing with `docker compose up -d --scale worker=3`. Tests: `pip install -r requirements-dev.txt && pytest` (SQLite; set `TEST_DATABASE_URL` for the PostGIS + pgvector tests).
@@ -129,6 +221,9 @@ Average job time from `/api/metrics`: not measured (no job had finished in the m
 
 ## Limitations
 
+- **The corroboration thresholds are not tuned on labelled data.** The similarity bars (0.78 cosine, 0.55 lexical overlap) and the confidence weights were set by hand and checked against hand-written cases, not fitted. Whether "corroborated" claims are right more often than "unconfirmed" ones is **not measured**.
+- **Nothing decides which videos to ingest.** Links are submitted by hand or in a batch; there is no crawler watching a trending feed, so the corpus is only as current as the last batch.
+- **Ingestion is the bottleneck**, roughly a minute or two per clip on CPU, mostly Whisper. "Live" means on-demand plus a pre-built corpus, not a real-time stream.
 - **Accuracy is not yet measured on real videos.** 23 captured cases exist in `eval/cases/` but none is hand-labelled yet, so precision and recall are "not measured" (see Results). The labelling tool is `.\rila label`.
 - **Latency was measured on SQLite, in-process.** On the PostGIS/pgvector stack it is "not measured". On SQLite, nearby and search are computed in Python and grow roughly linearly with saved items (see the scaling table); the BM25 index is rebuilt per request.
 - **Rate limiting is in memory, per process:** it does not hold across several API replicas.
@@ -142,13 +237,16 @@ Average job time from `/api/metrics`: not measured (no job had finished in the m
 
 ## Roadmap
 
-1. Label the captured cases and publish precision / recall / F1 and calibration here.
-2. Measure on the Docker + PostGIS stack and add a spatial-index benchmark.
-3. Vision-language OCR option for stylised on-screen text.
-4. Own place database (Overture) instead of public Nominatim.
-5. Multilingual embeddings for Kannada, Tamil and Telugu (column migration + `reembed`).
-6. Precomputed search index and a shared (Postgres or Redis) rate limiter for several API replicas.
-7. Hosted deployment on a free tier.
+1. Tune the corroboration thresholds against labelled events and publish whether the confidence bands separate true from false claims.
+2. A trending-feed crawler so the corpus keeps itself current.
+3. Cross-language corroboration: the same event reported in Kannada and English should count as two sources, which needs the multilingual embedding model below.
+4. Label the captured cases and publish precision / recall / F1 and calibration here.
+5. Measure on the Docker + PostGIS stack and add a spatial-index benchmark.
+6. Vision-language OCR option for stylised on-screen text.
+7. Own place database (Overture) instead of public Nominatim.
+8. Multilingual embeddings for Kannada, Tamil and Telugu (column migration + `reembed`).
+9. Precomputed search index and a shared (Postgres or Redis) rate limiter for several API replicas.
+10. Hosted deployment: see deploy/DEPLOY.md.
 
 ---
 

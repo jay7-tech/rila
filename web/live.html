@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rila Live — what video knows before the news does</title>
+<meta name="description" content="Recent short-form video, turned into corroborated claims an LLM can cite.">
+<link rel="icon" href="/web/icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0E0E0E; --ink-2:#17181A; --line:#2A2C30; --lime:#D9FF3F;
+    --text:#F2F3F0; --dim:#9BA0A6; --warn:#FFB020; --bad:#FF6B4A;
+    --display:'Syne',system-ui,sans-serif; --body:'Inter',system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ink);color:var(--text);font-family:var(--body);line-height:1.55;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:760px;margin:0 auto;padding:28px 20px 96px}
+
+  header{display:flex;align-items:baseline;gap:12px;margin-bottom:34px}
+  .mark{font-family:var(--display);font-weight:800;font-size:30px;letter-spacing:-.03em;color:var(--lime)}
+  .mark span{color:var(--text)}
+  .tag{color:var(--dim);font-size:13px}
+
+  h1{font-family:var(--display);font-weight:800;font-size:clamp(30px,5.6vw,46px);line-height:1.05;
+     letter-spacing:-.035em;margin:0 0 14px}
+  .lede{color:var(--dim);max-width:52ch;margin:0 0 26px;font-size:16px}
+
+  form{display:flex;gap:8px;margin-bottom:10px}
+  input[type=text]{flex:1;min-width:0;background:var(--ink-2);border:1px solid var(--line);color:var(--text);
+    border-radius:12px;padding:15px 16px;font:500 16px var(--body)}
+  input[type=text]:focus{outline:2px solid var(--lime);outline-offset:1px;border-color:transparent}
+  button{background:var(--lime);color:var(--ink);border:0;border-radius:12px;padding:15px 22px;
+    font:700 15px var(--display);letter-spacing:-.01em;cursor:pointer}
+  button:hover{filter:brightness(1.06)} button:disabled{opacity:.5;cursor:default}
+  .chips{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:30px}
+  .chip{background:transparent;color:var(--dim);border:1px solid var(--line);border-radius:999px;
+    padding:6px 13px;font:500 13px var(--body);cursor:pointer}
+  .chip:hover{border-color:var(--lime);color:var(--lime)}
+
+  .meta{color:var(--dim);font-size:13px;margin:0 0 18px;border-bottom:1px solid var(--line);padding-bottom:14px}
+
+  /* A finding is an evidence sheet, not a card: a hard left rule, claim, then the proof under it. */
+  .finding{border-left:3px solid var(--line);padding:2px 0 2px 18px;margin:0 0 30px}
+  .finding.corroborated{border-left-color:var(--lime)}
+  .finding.disputed{border-left-color:var(--bad)}
+  .finding.unconfirmed{border-left-color:var(--warn)}
+  .claim{font-family:var(--display);font-weight:700;font-size:21px;line-height:1.25;letter-spacing:-.02em;margin:0 0 10px}
+
+  .status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .badge{font:600 11px var(--body);letter-spacing:.08em;text-transform:uppercase;
+    padding:4px 9px;border-radius:6px;background:var(--ink-2);color:var(--dim)}
+  .corroborated .badge{background:var(--lime);color:var(--ink)}
+  .disputed .badge{background:var(--bad);color:#190603}
+  .unconfirmed .badge{color:var(--warn)}
+  /* The source counter is the point of the whole product, so it gets the strongest visual. */
+  .sources{display:flex;align-items:center;gap:5px}
+  .bar{width:16px;height:9px;border-radius:2px;background:transparent;border:1px solid var(--line)}
+  .bar.on{background:var(--dim);border-color:var(--dim)}
+  .corroborated .bar.on{background:var(--lime);border-color:var(--lime)}
+  .disputed .bar.on{background:var(--bad);border-color:var(--bad)}
+  .unconfirmed .bar.on{background:var(--warn);border-color:var(--warn)}
+  .sources small{color:var(--dim);font-size:12.5px;margin-left:4px}
+
+  ol.cites{list-style:none;counter-reset:c;margin:0;padding:0}
+  ol.cites li{counter-increment:c;position:relative;padding:0 0 0 30px;margin-bottom:13px}
+  ol.cites li::before{content:counter(c);position:absolute;left:0;top:1px;width:19px;height:19px;
+    border:1px solid var(--line);border-radius:5px;color:var(--dim);font-size:11px;
+    display:grid;place-items:center}
+  .quote{margin:0 0 3px;font-size:15px}
+  .quote::before{content:'“'} .quote::after{content:'”'}
+  .cmeta{color:var(--dim);font-size:12.5px}
+  .cmeta a{color:var(--lime);text-decoration:none;border-bottom:1px solid transparent}
+  .cmeta a:hover{border-bottom-color:var(--lime)}
+  .tc{font-variant-numeric:tabular-nums}
+
+  details{margin-top:12px}
+  summary{color:var(--dim);font-size:13px;cursor:pointer}
+  summary:hover{color:var(--text)}
+  .why{margin-top:9px;font-size:12.5px;color:var(--dim);display:grid;
+       grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:7px 18px}
+  .why b{color:var(--text);font-weight:600}
+
+  .topic{font:600 11px var(--body);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+  .sect{margin:34px 0 18px;display:flex;align-items:baseline;gap:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
+  .sect h2{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.02em;text-transform:uppercase;margin:0}
+  .sect small{color:var(--dim);font-size:12.5px}
+  .verdict{display:flex;align-items:center;gap:7px;margin-top:11px}
+  .verdict span{color:var(--dim);font-size:12.5px}
+  .vb{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:7px;
+    padding:4px 11px;font:500 12.5px var(--body);cursor:pointer}
+  .vb:hover{border-color:var(--lime);color:var(--lime)}
+  .vb.wrong:hover{border-color:var(--bad);color:var(--bad)}
+  .vb[disabled]{opacity:.45;cursor:default}
+  .tabs{display:flex;gap:7px;margin-bottom:22px}
+  .tab{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:999px;
+    padding:7px 15px;font:600 13px var(--body);cursor:pointer}
+  .tab[aria-selected=true]{background:var(--lime);border-color:var(--lime);color:var(--ink)}
+  #add{margin-top:46px;padding-top:26px;border-top:1px solid var(--line)}
+  .addh{font-family:var(--display);font-weight:700;font-size:19px;letter-spacing:-.02em;margin:0 0 6px}
+  .addp{color:var(--dim);font-size:14px;margin:0 0 14px;max-width:54ch}
+  .note{color:var(--dim);font-size:13px;border:1px solid var(--line);border-radius:12px;padding:15px 17px;margin-top:8px}
+  footer{margin-top:54px;padding-top:22px;border-top:1px solid var(--line);color:var(--dim);font-size:13px}
+  footer a{color:var(--lime);text-decoration:none}
+  footer code{background:var(--ink-2);padding:2px 7px;border-radius:5px;font-size:12px;color:var(--text)}
+  .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--lime);
+    border-radius:50%;animation:s .7s linear infinite;vertical-align:-1px;margin-right:7px}
+  @keyframes s{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark">rila<span>/live</span></div>
+    <div class="tag">video grounding for language models</div>
+  </header>
+
+  <h1>What video knows before the news does.</h1>
+  <p class="lede">Short-form video reaches the ground hours before anything gets written up — and it is
+    unverified, which is why no model will cite it. This reads recent reels, keeps only what it can prove
+    was said, and counts how many <em>independent</em> uploaders said it.</p>
+
+  <form id="f">
+    <input id="q" type="text" placeholder="What's happening right now?" autocomplete="off" aria-label="Ask about recent video">
+    <button id="go" type="submit">Ask</button>
+  </form>
+  <div class="chips" id="chips"></div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" id="tabBrief" role="tab" aria-selected="true" type="button">Briefing</button>
+    <button class="tab" id="tabAll" role="tab" aria-selected="false" type="button">Everything recent</button>
+  </div>
+
+  <div id="out"></div>
+
+  <section id="add">
+    <h2 class="addh">Add a video to the corpus</h2>
+    <p class="addp">A public YouTube short or reel. It gets transcribed, read for on-screen text, and kept
+      only where a claim can be matched to words that were actually said.</p>
+    <form id="sf">
+      <input id="su" type="text" placeholder="https://youtube.com/shorts/…" autocomplete="off" aria-label="Video link">
+      <button id="sgo" type="submit">Add</button>
+    </form>
+    <div id="sout"></div>
+  </section>
+
+  <footer>
+    <p>Also an MCP server, so a model can call this during generation:
+      <code>ask_live</code> · <code>whats_happening</code> · <code>check_claim</code>.
+      REST: <code>GET /api/ask?q=…</code></p>
+    <p>Confidence combines independent uploaders, whether the quote was verified in the audio or on screen,
+      and how recent it is. Nothing here is established fact — follow the citations.</p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var out = document.getElementById('out'), form = document.getElementById('f');
+  var qEl = document.getElementById('q'), go = document.getElementById('go');
+  var EXAMPLES = ['traffic right now', 'anything flooded', 'what is open late', 'queues today', 'road closures'];
+
+  EXAMPLES.forEach(function (t) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = t;
+    b.onclick = function () { qEl.value = t; form.requestSubmit(); };
+    document.getElementById('chips').appendChild(b);
+  });
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;   // textContent everywhere: claims are untrusted input
+    return n;
+  }
+  function clock(s) {
+    if (s === null || s === undefined) return '';
+    var m = Math.floor(s / 60), r = Math.floor(s % 60);
+    return m + ':' + String(r).padStart(2, '0');
+  }
+  function ago(iso) {
+    var mins = Math.max(0, Math.round((Date.now() - new Date(iso + 'Z').getTime()) / 60000));
+    if (mins < 60) return mins + 'm ago';
+    if (mins < 1440) return Math.round(mins / 60) + 'h ago';
+    return Math.round(mins / 1440) + 'd ago';
+  }
+
+  function sourceBars(n) {
+    var wrap = el('div', 'sources');
+    for (var i = 0; i < 5; i++) wrap.appendChild(el('span', 'bar' + (i < n ? ' on' : '')));
+    wrap.appendChild(el('small', null, n + (n === 1 ? ' independent source' : ' independent sources')));
+    return wrap;
+  }
+
+  function render(f, hideTopic) {
+    var cls = f.status.replace(/ /g, '-');
+    var box = el('article', 'finding ' + cls);
+    box.appendChild(el('h2', 'claim', f.claim));
+
+    var st = el('div', 'status');
+    st.appendChild(el('span', 'badge', f.status));
+    st.appendChild(sourceBars(f.independent_sources));
+    if (f.topic_label && !hideTopic) st.appendChild(el('span', 'topic', f.topic_label));
+    box.appendChild(st);
+
+    var ol = el('ol', 'cites');
+    f.citations.forEach(function (c) {
+      var li = el('li');
+      if (c.quote) li.appendChild(el('p', 'quote', c.quote));
+      var m = el('p', 'cmeta');
+      var a = el('a', null, (c.creator ? '@' + c.creator : 'source'));
+      a.href = c.deep_link || c.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      m.appendChild(a);
+      var bits = [];
+      if (c.at_seconds !== null && c.at_seconds !== undefined) bits.push('at ' + clock(c.at_seconds));
+      if (c.heard_in) bits.push(c.heard_in === 'screen' ? 'on screen' : c.heard_in);
+      bits.push(ago(c.observed_at));
+      m.appendChild(el('span', 'tc', ' · ' + bits.join(' · ')));
+      li.appendChild(m);
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+
+    var d = el('details');
+    d.appendChild(el('summary', null, 'How this score was built'));
+    var why = el('div', 'why'), w = f.why;
+    [['Independent sources', w.independent_sources], ['Support', w.support],
+     ['Evidence quality', w.evidence_quality], ['Recency', w.recency],
+     ['Age (hours)', w.age_hours], ['Creator record', w.creator_track_record],
+     ['Numbers disagree', w.numbers_disagree ? 'yes' : 'no'],
+     ['Confidence', f.confidence]].forEach(function (p) {
+      var row = el('div'); row.appendChild(el('span', null, p[0] + ': '));
+      row.appendChild(el('b', null, String(p[1]))); why.appendChild(row);
+    });
+    d.appendChild(why);
+    box.appendChild(d);
+    box.appendChild(verdictRow(f));
+    return box;
+  }
+
+  // Reader verdicts are what turn creator track record from an assumption into something learned,
+  // so they sit on every finding rather than behind a menu.
+  function verdictRow(f) {
+    var row = el('div', 'verdict');
+    row.appendChild(el('span', null, 'Does this match reality?'));
+    var ids = f.claim_ids || [];
+    ['accurate', 'wrong'].forEach(function (v) {
+      var b = el('button', 'vb' + (v === 'wrong' ? ' wrong' : ''), v === 'accurate' ? 'Yes' : 'No');
+      b.type = 'button';
+      b.onclick = function () {
+        Array.prototype.forEach.call(row.querySelectorAll('button'), function (x) { x.disabled = true; });
+        Promise.all(ids.map(function (id) {
+          return fetch('/api/live/feedback', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({claim_id: id, verdict: v})
+          });
+        })).then(function () {
+          row.innerHTML = '';
+          row.appendChild(el('span', null, v === 'accurate'
+            ? 'Recorded — this lifts the uploaders\u2019 track record.'
+            : 'Recorded — this lowers the uploaders\u2019 track record.'));
+        }).catch(function () {
+          row.innerHTML = '';
+          row.appendChild(el('span', null, 'Could not record that.'));
+        });
+      };
+      row.appendChild(b);
+    });
+    return row;
+  }
+
+  function show(data) {
+    out.innerHTML = '';
+    var m = el('p', 'meta', data.searched_claims + ' claims in the last ' +
+      data.window_hours + 'h · ' + data.findings.length + ' finding' + (data.findings.length === 1 ? '' : 's'));
+    out.appendChild(m);
+    if (!data.findings.length) {
+      out.appendChild(el('div', 'note', data.searched_claims
+        ? 'Nothing in the recent corpus matches that. Try a different wording, or ask what is happening generally.'
+        : 'No video has been ingested for this window yet. Submit a reel or short to start the corpus.'));
+      return;
+    }
+    data.findings.forEach(function (f) { out.appendChild(render(f)); });
+  }
+
+  // ---- the briefing -------------------------------------------------------------------------
+  function showDigest(d) {
+    out.innerHTML = '';
+    out.appendChild(el('p', 'meta', d.searched_claims + ' claims in the last ' + d.window_hours +
+      'h · ' + d.findings_total + ' finding' + (d.findings_total === 1 ? '' : 's') + ' worth reporting'));
+    if (!d.sections.length) {
+      out.appendChild(el('div', 'note', d.searched_claims
+        ? 'Nothing is corroborated enough to report yet. Switch to "Everything recent" to see single-source claims.'
+        : 'No video has been ingested yet. Add a link below to start the corpus.'));
+      return;
+    }
+    d.sections.forEach(function (sec) {
+      var h = el('div', 'sect');
+      h.appendChild(el('h2', null, sec.label));
+      h.appendChild(el('small', null, sec.count + (sec.count === 1 ? ' finding' : ' findings')));
+      out.appendChild(h);
+      sec.findings.forEach(function (f) { out.appendChild(render(f, true)); });  // the section header already names the topic
+    });
+  }
+
+  function loading(msg) {
+    out.innerHTML = '';
+    var l = el('p', 'meta');
+    l.appendChild(el('span', 'spin'));
+    l.appendChild(el('span', null, msg));
+    out.appendChild(l);
+  }
+
+  function failed(err) {
+    out.innerHTML = '';
+    out.appendChild(el('div', 'note', 'Could not reach the service: ' + err.message));
+  }
+
+  var tabBrief = document.getElementById('tabBrief'), tabAll = document.getElementById('tabAll');
+  function select(tab) {
+    tabBrief.setAttribute('aria-selected', String(tab === 'brief'));
+    tabAll.setAttribute('aria-selected', String(tab === 'all'));
+  }
+  function loadDigest() {
+    select('brief');
+    loading('Reading recent video…');
+    fetch('/api/digest?hours=48')
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(showDigest).catch(failed);
+  }
+  function loadAll() {
+    select('all');
+    loading('Reading recent video…');
+    fetch('/api/live?hours=48&limit=20')
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (d) { d.window_hours = 48; show(d); }).catch(failed);
+  }
+  tabBrief.onclick = loadDigest;
+  tabAll.onclick = loadAll;
+  loadDigest();
+
+  // ---- contributing a video -----------------------------------------------------------------
+  var sf = document.getElementById('sf'), su = document.getElementById('su');
+  var sgo = document.getElementById('sgo'), sout = document.getElementById('sout');
+  var poll = null;
+
+  function status(msg, spinning) {
+    sout.innerHTML = '';
+    var p = el('div', 'note');
+    if (spinning) p.appendChild(el('span', 'spin'));
+    p.appendChild(el('span', null, msg));
+    sout.appendChild(p);
+  }
+
+  function watch(jobId) {
+    clearInterval(poll);
+    var waited = 0;
+    poll = setInterval(function () {
+      waited += 3;
+      fetch('/api/live/job/' + jobId).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.status === 'done') {
+          clearInterval(poll);
+          status('Added. ' + (j.items ? j.items + ' claim(s) extracted. ' : 'No provable claim was found in it. ') +
+                 'Ask a question above to see it.', false);
+          sgo.disabled = false;
+        } else if (j.status === 'failed') {
+          clearInterval(poll);
+          status(j.error || 'That video could not be read.', false);
+          sgo.disabled = false;
+        } else {
+          status('Reading the video (' + j.status + ', ' + waited + 's)… transcription takes a minute or two.', true);
+        }
+      }).catch(function () { /* keep polling: a transient network blip is not a failure */ });
+    }, 3000);
+  }
+
+  sf.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var url = su.value.trim();
+    if (!url) return;
+    sgo.disabled = true;
+    status('Queueing…', true);
+    fetch('/api/live/submit', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: url})
+    }).then(function (r) {
+      return r.json().then(function (b) {
+        if (!r.ok) throw new Error(b.detail || ('HTTP ' + r.status));
+        return b;
+      });
+    }).then(function (b) { su.value = ''; watch(b.job_id); })
+      .catch(function (err) { status(err.message, false); sgo.disabled = false; });
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var q = qEl.value.trim();
+    if (q.length < 2) return;
+    go.disabled = true;
+    select(null);
+    loading('Reading recent video…');
+    fetch('/api/ask?q=' + encodeURIComponent(q) + '&hours=48')
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(show)
+      .catch(function (err) {
+        out.innerHTML = '';
+        out.appendChild(el('div', 'note', 'Could not reach the service: ' + err.message));
+      })
+      .finally(function () { go.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

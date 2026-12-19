@@ -163,6 +163,135 @@ def cmd_label(args) -> int:
     return 0
 
 
+def cmd_live_watch(args) -> int:
+    """Create, list, remove or run the standing searches that keep the corpus current."""
+    from .live import discover as discovery
+    from .models import SeenVideo, Watch, utcnow
+    from .services import worker as worker_svc
+    from sqlalchemy import func, select
+
+    with _db() as session:
+        if args.action == "add":
+            if not args.query:
+                print("Give a query: live-watch add \"metro delay\" --place Bengaluru")
+                return 1
+            w = Watch(query=args.query.strip(), place=args.place, every_minutes=args.every,
+                      max_per_run=args.max_per_run)
+            session.add(w)
+            session.commit()
+            print(f"Watch {w.id}: {discovery.query_for(w)!r} every {w.every_minutes}m, up to {w.max_per_run} videos a run.")
+            return 0
+        if args.action == "list":
+            now = utcnow()
+            rows = list(session.scalars(select(Watch).order_by(Watch.id)))
+            if not rows:
+                print("No watches. Add one: live-watch add \"traffic\" --place Bengaluru")
+                return 0
+            seen = dict(session.execute(select(SeenVideo.watch_id, func.count()).group_by(SeenVideo.watch_id)).all())
+            print(f"{'id':<4}{'query':<34}{'every':<8}{'last run':<21}{'found':<7}{'seen':<6}due")
+            for w in rows:
+                last = w.last_run_at.strftime("%Y-%m-%d %H:%M") if w.last_run_at else "never"
+                print(f"{w.id:<4}{discovery.query_for(w)[:32]:<34}{str(w.every_minutes)+'m':<8}{last:<21}"
+                      f"{w.last_found:<7}{seen.get(w.id, 0):<6}{'yes' if w.due(now) else 'no'}")
+            return 0
+        if args.action == "remove":
+            w = session.get(Watch, int(args.query or 0))
+            if w is None:
+                print("No such watch. See: live-watch list")
+                return 1
+            session.delete(w)
+            session.commit()
+            print(f"Removed watch {args.query}.")
+            return 0
+        if args.action == "run":
+            n = worker_svc.run_due_watches(session)
+            print(f"Queued {n} video(s). Watch progress with: status")
+            return 0
+    print("Unknown action. Use: add | list | remove | run")
+    return 1
+
+
+def cmd_live_discover(args) -> int:
+    """Search for candidate videos and optionally queue them, without creating a standing watch."""
+    from .api import CORPUS_USER_NAME
+    from .live import discover as discovery
+    from .models import User, utcnow
+    from .services import users as users_svc
+    from .services.worker import enqueue
+    from sqlalchemy import select
+
+    with _db() as session:
+        now = utcnow()
+        found = discovery.discover(session, args.query, now, limit=args.limit, max_age_hours=args.max_age)
+        if not found:
+            print("Nothing new found. Everything matching has already been offered, or the search returned nothing.")
+            return 0
+        print(f"{len(found)} new candidate(s):")
+        for c in found:
+            when = c.published_at.strftime("%Y-%m-%d") if c.published_at else "unknown date"
+            print(f"  {c.url}\n    {c.title[:76]}  [{c.channel or 'unknown'} · {when}]")
+        if not args.queue:
+            print("\nAdd --queue to ingest these.")
+            return 0
+        user = session.scalars(select(User).where(User.name == CORPUS_USER_NAME).order_by(User.id)).first()
+        if user is None:
+            user = users_svc.create_user(session, None, CORPUS_USER_NAME)
+            session.flush()
+        for c in found:
+            discovery.record(session, c, None, queued=True)
+            enqueue(session, user, c.url)
+        session.commit()
+        print(f"\nQueued {len(found)}. Progress: status")
+    return 0
+
+
+def cmd_live_digest(args) -> int:
+    """Print the briefing the way /api/digest returns it."""
+    from .api import _live_trust
+    from .live import digest as digest_mod
+    from .models import utcnow
+
+    with _db() as session:
+        now = utcnow()
+        out = digest_mod.digest(session, now, place=args.place, window_hours=args.hours,
+                                trust=_live_trust(session, now))
+        print(f"{out['searched_claims']} claims in the last {args.hours:g}h -> {out['findings_total']} findings\n")
+        if not out["sections"]:
+            print("Nothing corroborated yet. Ingest some video: live-discover \"traffic\" --queue")
+            return 0
+        for section in out["sections"]:
+            print(f"== {section['label']} ({section['count']})")
+            for f in section["findings"]:
+                print(f"   [{f['status']}, {f['independent_sources']} src, conf {f['confidence']}] {f['claim']}")
+                for c in f["citations"][:3]:
+                    print(f"      - {c['deep_link']}  \"{(c['quote'] or '')[:70]}\"")
+            print()
+    return 0
+
+
+def cmd_live_demo(args) -> int:
+    """Seed the shared live corpus with labelled demo claims so /live can be tried immediately."""
+    from sqlalchemy import func, select
+
+    from .models import User, utcnow
+    from .live import seed as live_seed
+
+    with _db() as session:
+        user = session.scalars(
+            select(User).where(func.lower(User.name) == args.name.strip().lower()).order_by(User.id)
+        ).first()
+        if user is None:
+            print(f"No user called {args.name!r}. Run: python -m app.cli link \"{args.name}\"")
+            return 1
+        n = live_seed.seed_live_demo(session, user, utcnow(), clear=args.clear)
+        session.commit()
+        if args.clear:
+            print(f"Removed {-n} demo claims.")
+        else:
+            print(f"Added {n} demo claims. Open /live and ask: \"what is happening\" or \"waterlogged\".")
+    return 0
+
+
 def cmd_demo(args) -> int:
     from sqlalchemy import func, select
 
@@ -326,6 +455,27 @@ def main(argv=None) -> int:
     a.add_argument("name")
     a.add_argument("-k", type=int, default=5)
     a.set_defaults(fn=cmd_recs_eval)
+    a = sub.add_parser("live-watch", help="standing searches that keep the corpus current")
+    a.add_argument("action", choices=["add", "list", "remove", "run"])
+    a.add_argument("query", nargs="?", help="the search text, or a watch id for remove")
+    a.add_argument("--place")
+    a.add_argument("--every", type=int, default=60, help="minutes between runs")
+    a.add_argument("--max-per-run", dest="max_per_run", type=int, default=5)
+    a.set_defaults(fn=cmd_live_watch)
+    a = sub.add_parser("live-discover", help="search for candidate videos right now")
+    a.add_argument("query")
+    a.add_argument("--limit", type=int, default=10)
+    a.add_argument("--max-age", dest="max_age", type=float, default=24.0, help="hours")
+    a.add_argument("--queue", action="store_true", help="ingest what was found")
+    a.set_defaults(fn=cmd_live_discover)
+    a = sub.add_parser("live-digest", help="print the briefing")
+    a.add_argument("--place")
+    a.add_argument("--hours", type=float, default=24.0)
+    a.set_defaults(fn=cmd_live_digest)
+    a = sub.add_parser("live-demo")
+    a.add_argument("name")
+    a.add_argument("--clear", action="store_true")
+    a.set_defaults(fn=cmd_live_demo)
     a = sub.add_parser("demo")
     a.add_argument("name")
     a.add_argument("--clear", action="store_true")

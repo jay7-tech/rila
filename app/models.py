@@ -154,3 +154,70 @@ class Event(Base):
     category: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
     creator: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Watch(Base):
+    """A standing instruction to keep a place or topic fresh.
+
+    The corpus is only as current as the last ingestion, so something has to decide what to pull in.
+    A watch is that something: a query (and optionally a place) that the discovery loop re-runs on a
+    schedule, ingesting anything new it has not seen before.
+    """
+
+    __tablename__ = "watches"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    place: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    topic: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    every_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    max_per_run: Mapped[int] = mapped_column(Integer, default=5)
+    last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_found: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (Index("ix_watches_active_last_run", "active", "last_run_at"),)
+
+    def due(self, now: datetime) -> bool:
+        if not self.active:
+            return False
+        if self.last_run_at is None:
+            return True
+        return (now - self.last_run_at).total_seconds() >= self.every_minutes * 60
+
+
+class SeenVideo(Base):
+    """Every video URL discovery has already offered, so a watch never re-ingests the same clip.
+
+    Kept separate from items because a video that produced no provable claim must still not be
+    fetched again on the next run.
+    """
+
+    __tablename__ = "seen_videos"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    url: Mapped[str] = mapped_column(String(500), unique=True, index=True)
+    video_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
+    watch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("watches.id"), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    channel: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    queued: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ClaimFeedback(Base):
+    """A reader's verdict on a finding: this matched reality, or it did not.
+
+    This is what turns creator track record from a guess into something learned. A creator whose
+    claims are repeatedly marked wrong loses weight in future corroboration.
+    """
+
+    __tablename__ = "claim_feedback"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), index=True)
+    verdict: Mapped[str] = mapped_column(String(16))  # accurate | wrong | unclear
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    client: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+    __table_args__ = (Index("ix_feedback_item_verdict", "item_id", "verdict"),)

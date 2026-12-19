@@ -13,12 +13,12 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .db import get_db
-from .models import Document, Event, Item, Job, User, utcnow
+from .models import Watch, Document, Event, Item, Job, User, utcnow
 from .perception import media
 from .recs import learner
 from .services import creators as creators_svc
@@ -26,6 +26,9 @@ from .services import demo as demo_svc
 from .services import places as places_svc
 from .services import query as q
 from .services import users as users_svc
+from .live import ask as live_ask
+from .live import digest as live_digest_mod
+from .live import feedback as live_feedback_mod
 from .services.worker import enqueue, queue_stats
 from .sources.safeurl import UrlRejected, validate_url
 
@@ -99,6 +102,55 @@ def _check_queue(db: Session, user: User) -> None:
         raise HTTPException(status_code=429, detail=f"You already have {MAX_QUEUED} items in the queue. Try again in a minute.")
 
 
+
+def _live_trust(db: Session, now: datetime) -> dict:
+    """Creator track record over the shared corpus: the share of a creator's claims that passed the
+    quote check. Unknown creators sit at the neutral 0.5 rather than being penalised."""
+    rows = db.execute(
+        select(Item.creator, func.count(), func.sum(case((Item.grounded.is_(True), 1), else_=0)))
+        .where(Item.creator.is_not(None)).group_by(Item.creator)
+    ).all()
+    out = {}
+    for creator, total, grounded in rows:
+        if total:
+            # Pull towards 0.5 when there is little history (Laplace-style smoothing with 4 pseudo-claims).
+            out[creator] = round((float(grounded or 0) + 2.0) / (float(total) + 4.0), 3)
+    return out
+
+
+
+def require_admin(request: Request) -> bool:
+    """Writes that change what the service ingests need the metrics token.
+
+    Reads are public; creating a watch spends CPU on every future run, so it is not.
+    """
+    token = get_settings().metrics_token
+    if not token:
+        raise HTTPException(status_code=503, detail="Set METRICS_TOKEN to manage watches.")
+    given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(given.encode(), token.encode()):
+        raise HTTPException(status_code=401, detail="Admin token required.")
+    return True
+
+
+class ClaimVerdictIn(BaseModel):
+    """A reader's verdict on a live claim. Named apart from FeedbackIn, which is the private map's
+    like/dismiss body: two different things that both wanted the obvious name."""
+    claim_id: int
+    verdict: str = Field(pattern="^(accurate|wrong|unclear)$")
+    note: Optional[str] = Field(default=None, max_length=400)
+
+
+class WatchIn(BaseModel):
+    query: str = Field(min_length=2, max_length=200)
+    place: Optional[str] = Field(default=None, max_length=120)
+    topic: Optional[str] = Field(default=None, max_length=40)
+    every_minutes: int = Field(default=60, ge=15, le=1440)
+    max_per_run: int = Field(default=5, ge=1, le=20)
+
+
+CORPUS_USER_NAME = "public corpus"  # one shared owner for publicly contributed and discovered video
+
 access_log = logging.getLogger("rila.access")
 
 
@@ -121,6 +173,8 @@ def create_app(lifespan=None) -> FastAPI:
 
     signup_limit, submit_limit = RateLimit(10, 3600), RateLimit(30, 600)
     feedback_limit = RateLimit(300, 600)
+    ask_limit = RateLimit(60, 600)  # the live endpoints are public, so they get their own budget
+    public_submit_limit = RateLimit(6, 3600)  # ingestion costs real CPU, so anonymous adds are tight
 
     @app.get("/api/health")
     def health():
@@ -277,6 +331,157 @@ def create_app(lifespan=None) -> FastAPI:
         db.commit()
         return {"ok": True}
 
+
+    # ---- Live grounding: public, no sign-in. This is the surface an LLM calls. -----------------
+
+
+
+    def _corpus_user(db: Session) -> User:
+        """One shared owner for publicly contributed video. The live corpus is not anyone's private map."""
+        user = db.scalars(select(User).where(User.name == CORPUS_USER_NAME).order_by(User.id)).first()
+        if user is None:
+            user = users_svc.create_user(db, None, CORPUS_USER_NAME)
+            db.flush()
+        return user
+
+    @app.post("/api/live/submit", status_code=202)
+    def live_submit(request: Request, body: SubmitIn, db: Session = Depends(get_db)):
+        """Add a public video to the shared corpus. No sign-in: anyone testing the demo can contribute.
+
+        Rate limited per client, and the URL goes through the same allow-list and SSRF check as every
+        other submission.
+        """
+        key = client_key(request)
+        public_submit_limit.check(key)
+        try:
+            url = validate_url(body.url, get_settings().allowed_hosts)
+        except UrlRejected as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        user = _corpus_user(db)
+        _check_queue(db, user)
+        job = enqueue(db, user, url)
+        db.commit()
+        return {"job_id": job.id, "status": job.status}
+
+    @app.get("/api/live/job/{job_id}")
+    def live_job(job_id: int, db: Session = Depends(get_db)):
+        """Progress of a public submission. Public, and deliberately returns nothing but status."""
+        job = db.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return {"id": job.id, "status": job.status,
+                "error": job.error if job.status == "failed" else None,
+                "items": (job.result or {}).get("saved") if job.status == "done" else None}
+
+    @app.get("/api/digest")
+    def live_digest(
+        request: Request,
+        place: Optional[str] = Query(default=None, max_length=80),
+        hours: float = Query(default=24, ge=1, le=336),
+        per_topic: int = Query(default=4, ge=1, le=10),
+        min_confidence: float = Query(default=0.25, ge=0.0, le=1.0),
+        db: Session = Depends(get_db),
+    ):
+        """What a reader should know right now, grouped by topic and weighted by how much it matters."""
+        ask_limit.check(client_key(request))
+        now = utcnow()
+        return live_digest_mod.digest(db, now, place=place, window_hours=hours, per_topic=per_topic,
+                                      min_confidence=min_confidence, trust=_live_trust(db, now))
+
+    @app.post("/api/live/feedback", status_code=201)
+    def live_feedback(request: Request, body: ClaimVerdictIn, db: Session = Depends(get_db)):
+        """Mark a claim accurate or wrong. This is what makes creator track record learned rather than assumed."""
+        feedback_limit.check(client_key(request))
+        try:
+            row = live_feedback_mod.record_feedback(db, body.claim_id, body.verdict,
+                                                    client=client_key(request), note=body.note)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except LookupError:
+            raise HTTPException(status_code=404, detail="No such claim.")
+        db.commit()
+        counts = live_feedback_mod.verdict_counts(db, [body.claim_id]).get(body.claim_id, {})
+        return {"id": row.id, "claim_id": body.claim_id, "verdict": row.verdict, "counts": counts}
+
+    @app.get("/api/live/creators")
+    def live_creators(request: Request, db: Session = Depends(get_db)):
+        """Every creator's learned track record, so the scoring is inspectable rather than opaque."""
+        ask_limit.check(client_key(request))
+        scores = live_feedback_mod.creator_scores(db, utcnow())
+        grounded = live_feedback_mod.grounding_rate(db)
+        verdicts = live_feedback_mod.verdict_rate(db, utcnow())
+        return {"creators": sorted(
+            ({"creator": c, "score": s,
+              "claims": grounded.get(c, (0, 0))[1], "grounded": grounded.get(c, (0, 0))[0],
+              "verdicts_accurate": verdicts.get(c, (0, 0))[0], "verdicts_decided": verdicts.get(c, (0, 0))[1]}
+             for c, s in scores.items()), key=lambda r: -r["score"])}
+
+    # ---- watches: what keeps the corpus current ------------------------------------------------
+
+    @app.get("/api/watches")
+    def list_watches(request: Request, db: Session = Depends(get_db)):
+        ask_limit.check(client_key(request))
+        now = utcnow()
+        return {"watches": [
+            {"id": w.id, "query": w.query, "place": w.place, "topic": w.topic, "active": w.active,
+             "every_minutes": w.every_minutes, "max_per_run": w.max_per_run,
+             "last_run_at": w.last_run_at.isoformat(timespec="seconds") if w.last_run_at else None,
+             "last_found": w.last_found, "due": w.due(now)}
+            for w in db.scalars(select(Watch).order_by(Watch.id))]}
+
+    @app.post("/api/watches", status_code=201)
+    def create_watch(request: Request, body: WatchIn, admin: bool = Depends(require_admin),
+                     db: Session = Depends(get_db)):
+        w = Watch(query=body.query.strip(), place=(body.place or "").strip() or None,
+                  topic=(body.topic or "").strip() or None,
+                  every_minutes=body.every_minutes, max_per_run=body.max_per_run)
+        db.add(w)
+        db.commit()
+        return {"id": w.id, "query": w.query, "place": w.place}
+
+    @app.delete("/api/watches/{watch_id}")
+    def delete_watch(watch_id: int, admin: bool = Depends(require_admin), db: Session = Depends(get_db)):
+        w = db.get(Watch, watch_id)
+        if w is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        db.delete(w)
+        db.commit()
+        return {"deleted": watch_id}
+
+    @app.get("/api/ask")
+    def ask_live(
+        request: Request,
+        q_text: str = Query(min_length=2, max_length=300, alias="q"),
+        place: Optional[str] = Query(default=None, max_length=80),
+        hours: float = Query(default=48, ge=1, le=336),
+        limit: int = Query(default=8, ge=1, le=20),
+        min_confidence: float = Query(default=0.0, ge=0.0, le=1.0),
+        db: Session = Depends(get_db),
+    ):
+        """What recent short-form video says about a question, as corroborated claims with citations.
+
+        Public on purpose: the corpus is shared, and the point of the service is that any model can call
+        it. Each finding carries its independent-source count and the exact words that were said.
+        """
+        ask_limit.check(client_key(request))
+        now = utcnow()
+        return live_ask.ask(db, q_text, now, window_hours=hours, place=place, limit=limit,
+                            min_confidence=min_confidence, trust=_live_trust(db, now))
+
+    @app.get("/api/live")
+    def live_feed(
+        request: Request,
+        place: Optional[str] = Query(default=None, max_length=80),
+        hours: float = Query(default=24, ge=1, le=336),
+        limit: int = Query(default=10, ge=1, le=30),
+        db: Session = Depends(get_db),
+    ):
+        """Everything corroborated lately, with no question: the "what is going on" feed."""
+        ask_limit.check(client_key(request))
+        now = utcnow()
+        return live_ask.whats_happening(db, now, place=place, window_hours=hours, limit=limit,
+                                        trust=_live_trust(db, now))
+
     @app.get("/api/briefing")
     def briefing(place: str = Query(min_length=2, max_length=80), user: User = Depends(current_user), db: Session = Depends(get_db)):
         return q.briefing_for(db, place, utcnow())
@@ -368,6 +573,11 @@ def create_app(lifespan=None) -> FastAPI:
         return {"id": job.id, "status": job.status, "result": job.result, "error": job.error}
 
     if os.path.isdir(WEB_DIR):
+        @app.get("/live", response_class=FileResponse)
+        def live_page():
+            """The public demo: ask a question, see corroborated claims with their citations."""
+            return FileResponse(os.path.join(WEB_DIR, "live.html"))
+
         @app.get("/")
         def index():
             return FileResponse(os.path.join(WEB_DIR, "index.html"))

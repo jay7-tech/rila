@@ -43,6 +43,7 @@ class Settings:
     job_max_attempts: int
     metrics_token: str  # if set, /api/metrics needs it
     log_format: str  # json | text
+    watch_interval_seconds: int  # how often the worker checks for due watches; 0 disables discovery
     log_level: str
 
 
@@ -83,6 +84,7 @@ def get_settings() -> Settings:
         job_lease_seconds=max(30, int(e("JOB_LEASE_SECONDS", "120"))),
         job_max_attempts=max(1, int(e("JOB_MAX_ATTEMPTS", "3"))),
         metrics_token=e("METRICS_TOKEN", "").strip(),
+        watch_interval_seconds=max(0, int(e("WATCH_INTERVAL_SECONDS", "300"))),
         log_format="text" if e("LOG_FORMAT", "json").strip().lower() == "text" else "json",
         log_level=e("LOG_LEVEL", "INFO").strip().upper(),
     )

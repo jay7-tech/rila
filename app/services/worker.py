@@ -265,6 +265,53 @@ async def _reaper(notify: Optional[Notifier], every: float) -> None:
         await asyncio.sleep(every)
 
 
+def run_due_watches(session: Session, now: Optional[datetime] = None) -> int:
+    """Run every watch that is due and queue what it found. Returns how many videos were queued.
+
+    Discovery is deliberately cheap (metadata only) and the expensive work goes through the normal
+    queue, so a watch that suddenly finds fifty clips cannot stall the worker: it queues its cap and
+    records the rest as seen.
+    """
+    from ..api import CORPUS_USER_NAME
+    from ..live import discover as discovery
+    from ..services import users as users_svc
+
+    now = now or utcnow()
+    due = discovery.due_watches(session, now)
+    if not due:
+        return 0
+    user = session.scalars(select(User).where(User.name == CORPUS_USER_NAME).order_by(User.id)).first()
+    if user is None:
+        user = users_svc.create_user(session, None, CORPUS_USER_NAME)
+        session.flush()
+    queued = 0
+    for watch in due:
+        try:
+            found = discovery.run_watch(session, watch, lambda url: enqueue(session, user, url), now)
+            queued += len(found)
+            session.commit()
+            if found:
+                log.info("watch queued videos", extra={"watch_id": watch.id, "query": watch.query,
+                                                       "queued": len(found)})
+        except Exception:
+            session.rollback()
+            log.exception("watch %s failed", watch.id)
+    return queued
+
+
+async def _watcher(every: float) -> None:
+    """Keep the corpus current without anyone pasting links."""
+    while True:
+        try:
+            with SessionLocal() as s:
+                await asyncio.to_thread(run_due_watches, s)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("watch loop error")
+        await asyncio.sleep(every)
+
+
 async def worker_loop(notify: Optional[Notifier] = None, poll_seconds: float = 2.0, concurrency: Optional[int] = None) -> None:
     """Run until cancelled: `concurrency` consumers plus one reaper.
 
@@ -277,6 +324,8 @@ async def worker_loop(notify: Optional[Notifier] = None, poll_seconds: float = 2
     log.info("worker started (%s, %d at a time, lease %ss)", base, n, st.job_lease_seconds)
     tasks = [asyncio.create_task(_consume(f"{base}:{i}", notify, poll_seconds, beat)) for i in range(n)]
     tasks.append(asyncio.create_task(_reaper(notify, max(10.0, st.job_lease_seconds / 4))))
+    if st.watch_interval_seconds > 0:
+        tasks.append(asyncio.create_task(_watcher(st.watch_interval_seconds)))
     try:
         await asyncio.gather(*tasks)
     finally:
