@@ -98,13 +98,26 @@ class Finding:
 
     @property
     def label(self) -> str:
+        """How many independent people said this, not how confident we are that it still holds.
+
+        Source count is a fact; confidence also folds in age, evidence quality and track record. Deriving
+        the label from confidence alone produced the contradiction "single source - 3 independent
+        sources" on a finding whose claims had simply gone stale. Staleness is reported by `stale`.
+        """
         if self.disputed:
             return "disputed"
-        if self.confidence >= 0.70:
-            return "corroborated"
-        if self.confidence >= 0.45:
-            return "unconfirmed"
-        return "single source"
+        if self.independent_sources <= 1:
+            return "single source"
+        return "corroborated" if self.confidence >= 0.55 else "unconfirmed"
+
+    @property
+    def stale(self) -> bool:
+        """Past its topic's half-life, so true-when-filmed may no longer be true now."""
+        return self.breakdown.get("recency", 1.0) < 0.5
+
+    @property
+    def age_hours(self) -> float:
+        return float(self.breakdown.get("age_hours", 0.0))
 
     def citations(self) -> list[dict]:
         """One entry per claim: the link, the timestamp, and the words that were actually said."""

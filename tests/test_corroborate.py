@@ -130,3 +130,24 @@ def test_unrelated_events_stay_separate():
     claims = [mk(1, "Old Airport Road waterlogged near Domlur", "a"),
               mk(2, "Purple line metro delayed at Indiranagar with a huge crowd", "b")]
     assert len(corroborate(claims, NOW)) == 2
+
+
+def test_label_reports_source_count_not_confidence():
+    """A stale three-source finding is corroborated-but-old, never 'single source'."""
+    old = corroborate([mk(1, "road flooded near Domlur bridge", "a", hours_ago=40),
+                       mk(2, "road flooded near Domlur bridge", "b", hours_ago=41),
+                       mk(3, "road flooded near Domlur bridge", "c", hours_ago=42)], NOW)[0]
+    assert old.independent_sources == 3
+    assert old.label != "single source"
+    assert old.stale and old.age_hours >= 40
+
+
+def test_one_source_is_always_labelled_single_source():
+    fresh = corroborate([mk(1, "fire at the market hall", "a", hours_ago=0.1)], NOW)[0]
+    assert fresh.independent_sources == 1 and fresh.label == "single source" and not fresh.stale
+
+
+def test_fresh_multi_source_is_corroborated():
+    f = corroborate([mk(1, "metro stopped at Indiranagar", "a", hours_ago=0.2),
+                     mk(2, "metro stopped at Indiranagar", "b", hours_ago=0.3)], NOW)[0]
+    assert f.label == "corroborated" and not f.stale

@@ -135,11 +135,11 @@ def test_live_demo_seed_is_idempotent_and_clearable(session, user):
     from app.models import Item
     from sqlalchemy import func, select
 
-    assert seed_live_demo(session, user, NOW) == 8
-    assert seed_live_demo(session, user, NOW) == 8  # re-seeding replaces, never duplicates
+    assert seed_live_demo(session, user, NOW) == 10
+    assert seed_live_demo(session, user, NOW) == 10  # re-seeding replaces, never duplicates
     session.commit()
     count = lambda: session.scalar(select(func.count()).select_from(Item).where(Item.source_url.like(f"{DEMO_MARKER}%")))
-    assert count() == 8
+    assert count() == 10
     seed_live_demo(session, user, NOW, clear=True)
     session.commit()
     assert count() == 0

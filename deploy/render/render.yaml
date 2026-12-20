@@ -23,3 +23,5 @@ services:
         value: "0"               # migrations are run from your machine, not by the web service
       - key: WATCH_INTERVAL_SECONDS
         value: "0"               # no worker here, so discovery must not run
+      - key: INGEST_ENABLED
+        value: "0"               # no worker: the page must not accept links it can never process

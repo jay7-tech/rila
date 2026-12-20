@@ -26,6 +26,10 @@ ROWS = [
     ("around 200 people protesting outside Town Hall", "citytrafficcam", 3.0, "Town Hall", "speech", True),
     ("nearly 2000 people at the Town Hall protest right now", "rumourblr", 2.5, "Town Hall", "speech", True),
     ("Power cut across parts of Jayanagar since morning", "rumourblr", 6.0, "Jayanagar", "caption", False),
+    # Two uploaders, but both caption-only and neither quote verified: corroborated in number,
+    # weak in evidence. This is what "unconfirmed" is for.
+    ("long queue outside the passport office", "rumourblr", 3.0, "Koramangala", "caption", False),
+    ("passport office queue going around the block", "bangalore_now", 3.5, "Koramangala", "caption", False),
 ]
 
 

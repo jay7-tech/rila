@@ -103,6 +103,8 @@ def finding_to_dict(f: Finding) -> dict:
         "claim_ids": [c.claim_id for c in f.claims],
         "confidence": f.confidence,
         "status": f.label,
+        "stale": f.stale,
+        "age_hours": f.age_hours,
         "independent_sources": f.independent_sources,
         "place": f.place,
         "first_seen": f.first_seen.isoformat(timespec="seconds"),

@@ -84,6 +84,8 @@
        grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:7px 18px}
   .why b{color:var(--text);font-weight:600}
 
+  .stale{font:600 11px var(--body);letter-spacing:.05em;text-transform:uppercase;color:var(--warn);
+    border:1px solid var(--warn);border-radius:6px;padding:3px 8px;opacity:.85}
   .topic{font:600 11px var(--body);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
   .sect{margin:34px 0 18px;display:flex;align-items:baseline;gap:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
   .sect h2{font-family:var(--display);font-weight:800;font-size:15px;letter-spacing:.02em;text-transform:uppercase;margin:0}
@@ -203,6 +205,10 @@
     var st = el('div', 'status');
     st.appendChild(el('span', 'badge', f.status));
     st.appendChild(sourceBars(f.independent_sources));
+    if (f.stale) {
+      var age = f.age_hours >= 24 ? Math.round(f.age_hours / 24) + 'd' : Math.round(f.age_hours) + 'h';
+      st.appendChild(el('span', 'stale', 'last seen ' + age + ' ago'));
+    }
     if (f.topic_label && !hideTopic) st.appendChild(el('span', 'topic', f.topic_label));
     box.appendChild(st);
 
