@@ -32,6 +32,15 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = $PSScriptRoot
 Set-Location $root
 
+# --- is Docker actually up? ---------------------------------------------------------------------
+# Without this the failure surfaces as a named-pipe error that says nothing about the real cause.
+docker info *> $null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "Docker is not running." -ForegroundColor Red
+  Write-Host "Start Docker Desktop, wait for the whale icon to stop animating, then run this again."
+  exit 1
+}
+
 # --- the connection string, read once from a git-ignored file ---------------------------------
 $cloudEnv = Join-Path $root ".env.cloud"
 if (-not (Test-Path $cloudEnv)) {
@@ -66,11 +75,16 @@ $target = if ($dbUrl -match "@([^/?]+)") { $matches[1] } else { "the hosted data
 Write-Host "-> $target" -ForegroundColor DarkGray
 
 function Invoke-Rila([string[]]$cliArgs, [switch]$Interactive) {
-  $common = @("compose", "run", "--rm", "-e", "DATABASE_URL=$dbUrl", "-e", "RUN_MIGRATIONS=1",
+  # --no-deps matters: without it Compose starts the LOCAL Postgres and migrate containers as
+  # declared dependencies, which these commands never touch because they talk to the hosted database.
+  $common = @("compose", "run", "--rm", "--no-deps",
+              "-e", "DATABASE_URL=$dbUrl", "-e", "RUN_MIGRATIONS=1",
               "-e", "INGEST_ENABLED=1", "--entrypoint", "python")
   if (-not $Interactive) { $common += "-T" }
   & docker @common "api" @cliArgs
-  if ($LASTEXITCODE -ne 0) { throw "Command failed (exit $LASTEXITCODE)." }
+  $code = $LASTEXITCODE
+  if ($code -eq 130 -or $code -eq -1073741510) { return }   # Ctrl-C is how you stop the worker
+  if ($code -ne 0) { throw "Command failed (exit $code). Run '.\cloud.ps1 doctor' to check the connection." }
 }
 
 switch ($Command) {

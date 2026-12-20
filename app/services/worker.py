@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable, List, Optional
 
@@ -228,19 +229,40 @@ async def _heartbeat(job_id: int, worker_id: str, every: float) -> None:
             log.warning("heartbeat for job %s failed", job_id)
 
 
+IDLE_LOG_SECONDS = 60.0
+
+
 async def _consume(worker_id: str, notify: Optional[Notifier], poll_seconds: float, beat: float) -> None:
+    idle_since: Optional[float] = None
     while True:
         try:
             with SessionLocal() as s:
                 job = claim_next(s, worker_id)
                 if job is None:
+                    # Say so periodically. A silent worker with an empty queue and a silent worker that
+                    # has stopped polling look the same from outside, and the difference matters.
+                    nowm = time.monotonic()
+                    if idle_since is None:
+                        idle_since = nowm
+                    elif nowm - idle_since >= IDLE_LOG_SECONDS:
+                        log.info("queue empty, waiting (%s)", worker_id, extra={"idle_seconds": int(nowm - idle_since)})
+                        idle_since = nowm
                     await asyncio.sleep(poll_seconds)
                     continue
+                idle_since = None
+                log.info("claimed job %s (attempt %s/%s): %s", job.id, job.attempts, job.max_attempts,
+                         (job.url or job.kind)[:200],
+                         extra={"job_id": job.id, "attempt": job.attempts, "kind": job.kind})
+                t0 = time.monotonic()
                 hb = asyncio.create_task(_heartbeat(job.id, worker_id, beat))
                 try:
                     summary = await asyncio.to_thread(run_job, s, job)
                 finally:
                     hb.cancel()
+                log.info("job %s %s in %.1fs: %s", job.id, job.status, time.monotonic() - t0,
+                         summary.get("error") or f"{len(summary.get('saved', []))} saved",
+                         extra={"job_id": job.id, "status": job.status,
+                                "seconds": round(time.monotonic() - t0, 1)})
                 if notify and job.chat_id and job.status in ("done", "failed"):
                     await notify_with_retry(notify, job, summary)
         except asyncio.CancelledError:

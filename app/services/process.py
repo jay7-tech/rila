@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, Optional
@@ -54,6 +55,32 @@ def _is_duplicate(new: Item, existing: List[Item]) -> Optional[Item]:
     return None
 
 
+class _stage:
+    """Log each pipeline stage with how long it took.
+
+    Without this a job that is downloading a 3-minute clip, transcribing it, or waiting on a rate-limited
+    LLM looks exactly like a hung worker: the process is silent from claim to completion. Each stage logs
+    on entry and on exit with its duration, so a stall is attributable to a stage instead of a guess.
+    """
+
+    def __init__(self, name: str, **fields):
+        self.name, self.fields = name, fields
+
+    def __enter__(self):
+        self.t0 = time.monotonic()
+        log.info("stage start: %s", self.name, extra={"stage": self.name, **self.fields})
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        ms = int((time.monotonic() - self.t0) * 1000)
+        if exc_type is None:
+            log.info("stage done: %s (%d ms)", self.name, ms, extra={"stage": self.name, "ms": ms, **self.fields})
+        else:
+            log.warning("stage failed: %s (%d ms) %s", self.name, ms, exc_type.__name__,
+                        extra={"stage": self.name, "ms": ms, "error": exc_type.__name__, **self.fields})
+        return False
+
+
 def process_url(
     session: Session,
     user: User,
@@ -66,8 +93,11 @@ def process_url(
     embed_fn: Optional[Callable] = None,
 ) -> ProcessResult:
     """Run the full pipeline. All I/O is passed in so it can be tested offline."""
-    ing = ingest_fn(url)
-    ex: ExtractionResult = extract_fn(ing.caption, ing.transcript, now, ing.posted_at)
+    with _stage("ingest", url=url[:200]):
+        ing = ingest_fn(url)
+    with _stage("extract", chars=len(ing.transcript or "") + len(ing.caption or "")):
+        ex: ExtractionResult = extract_fn(ing.caption, ing.transcript, now, ing.posted_at)
+    log.info("extracted %d candidate items", len(ex.items), extra={"items": len(ex.items)})
     out = ProcessResult(creator=ing.creator)
 
     doc_row: Optional[Document] = None
@@ -153,10 +183,14 @@ def process_url(
         out.items.append(item)
         users_svc.bump_interest(user, item.category)
 
+    log.info("kept %d items, %d duplicates, %d expired", len(out.items), len(out.duplicates), len(out.expired),
+             extra={"kept": len(out.items), "duplicates": len(out.duplicates), "expired": len(out.expired)})
+
     if embed_fn and out.items:
         try:
-            for it, vec in zip(out.items, embed_fn([item_text(i) for i in out.items])):
-                it.embedding = vec
+            with _stage("embed", n=len(out.items)):
+                for it, vec in zip(out.items, embed_fn([item_text(i) for i in out.items])):
+                    it.embedding = vec
         except Exception:  # search quality degrades; saving must not fail
             log.exception("embedding failed; items saved without vectors")
 
