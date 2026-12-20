@@ -11,6 +11,8 @@ expensive work, so a runaway search cannot melt the worker.
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import logging
 import re
 from dataclasses import dataclass
@@ -63,24 +65,60 @@ def _parse_upload_date(raw) -> Optional[datetime]:
     return None
 
 
+class SearchUnavailable(RuntimeError):
+    """The search backend could not be reached or refused the request.
+
+    Distinct from an empty result: "nobody has filmed this" and "we could not ask" are different facts,
+    and reporting the second as the first sends you looking for videos instead of fixing the client.
+    """
+
+
 def search_youtube(query: str, limit: int = 10) -> list[Candidate]:
     """Candidate shorts for a query, newest first, via yt-dlp's flat search.
 
     `extract_flat` means metadata only: no media is downloaded here.
+
+    Two ways in, tried in order. The real results URL goes through an ordinary extractor that matches on
+    https, so it works wherever yt-dlp works. The `ytsearchdate:` prefix is a pseudo-URL resolved by a
+    search extractor, and when that extractor does not match -- which it did not here -- the string falls
+    through to the networking layer and is reported as an unsupported URL scheme rather than as a search
+    that did not run. The prefix is kept as a fallback because it is the documented path.
     """
     from yt_dlp import YoutubeDL
 
+    n = max(1, limit)
     opts = {
         "quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist",
-        "playlist_items": f"1-{max(1, limit)}", "noprogress": True,
+        "playlist_items": f"1-{n}", "noprogress": True,
     }
+    # sp=CAI%3D is YouTube's own "sort by upload date" filter, so newest-first survives this route too.
+    targets = [
+        "https://www.youtube.com/results?" + urlencode({"search_query": query, "sp": "CAI%3D"}, safe="%"),
+        f"ytsearchdate{n}:{query}",
+    ]
+
+    info: dict = {}
+    failures: list[str] = []
+    for target in targets:
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False) or {}
+            if info.get("entries"):
+                break
+        except Exception as e:
+            detail = str(e).strip() or "no message"
+            for attr in ("unsupported_errors", "unexpected_errors"):
+                errs = getattr(e, attr, None)
+                if errs:
+                    detail += " | " + attr + ": " + "; ".join(f"{type(x).__name__}: {x}" for x in errs)
+            failures.append(f"{target.split('?')[0]}: {type(e).__name__}: {detail}")
+            log.warning("discovery route failed for %r via %s: %s", query, target[:60], detail)
+            info = {}
+
+    if not info and failures:
+        raise SearchUnavailable(" || ".join(failures))
+
     out: list[Candidate] = []
-    try:
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearchdate{max(1, limit)}:{query}", download=False) or {}
-    except Exception as e:  # a search failure must never take the discovery loop down
-        log.warning("discovery search failed for %r: %s", query, type(e).__name__)
-        return out
     for entry in info.get("entries") or []:
         if not entry:
             continue

@@ -129,12 +129,31 @@ def test_due_respects_the_interval():
     assert not w.due(NOW)
 
 
-def test_search_failure_does_not_raise(monkeypatch):
+def test_search_failure_is_reported_not_silently_empty(monkeypatch):
+    """A broken search must not look like "nobody filmed anything".
+
+    Returning [] on failure made a dead backend indistinguishable from a quiet city, which sent the
+    operator hunting for videos instead of fixing the client. The typed error carries the reason.
+    """
     class Boom:
         def __enter__(self): raise RuntimeError("network down")
         def __exit__(self, *a): return False
     monkeypatch.setattr("yt_dlp.YoutubeDL", lambda *a, **k: Boom())
-    assert discovery.search_youtube("anything") == []
+    with pytest.raises(discovery.SearchUnavailable) as e:
+        discovery.search_youtube("anything")
+    assert "network down" in str(e.value), "the cause has to survive into the message"
+
+
+def test_watch_loop_survives_a_broken_search(session, monkeypatch):
+    """The standing-watch loop must keep running even though search_youtube now raises."""
+    from app.services import worker as worker_svc
+
+    def boom(*a, **k):
+        raise discovery.SearchUnavailable("NoSupportingHandlers: nothing to try")
+    monkeypatch.setattr(discovery, "search_youtube", boom)
+    discovery.add_watch(session, "flooding", place="Bengaluru") if hasattr(discovery, "add_watch") else None
+    session.commit()
+    assert worker_svc.run_due_watches(session) == 0  # survives, queues nothing
 
 
 # ---- feedback and learned trust -------------------------------------------------------------
@@ -303,3 +322,43 @@ def test_status_reports_what_the_instance_can_do(session, user):
     body = TestClient(create_app()).get("/api/live/status").json()
     assert body["ingest_enabled"] is True
     assert set(body) == {"ingest_enabled", "discovery_enabled", "worker_seen_seconds_ago", "queued"}
+
+
+def test_search_tries_the_results_url_before_the_search_prefix(monkeypatch):
+    """Regression: `ytsearchdate10:...` reached the networking layer as an unsupported URL scheme.
+
+    That happens when no search extractor matches the pseudo-URL. A real results URL matches an ordinary
+    https extractor, so it is tried first; the prefix stays as a documented fallback.
+    """
+    seen: list[str] = []
+
+    class Fake:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, target, download=False):
+            seen.append(target)
+            if target.startswith("http"):
+                raise RuntimeError("results page blocked")
+            return {"entries": [{"id": "abc123", "title": "t", "channel": "c"}]}
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", lambda *a, **k: Fake())
+    got = discovery.search_youtube("flooding", limit=3)
+
+    assert seen[0].startswith("https://www.youtube.com/results?"), "the https route goes first"
+    assert "search_query=flooding" in seen[0]
+    assert seen[1] == "ytsearchdate3:flooding", "the prefix is the fallback, not the primary"
+    assert [c.video_id for c in got] == ["abc123"], "the fallback's results are still used"
+
+
+def test_search_reports_every_route_it_tried(monkeypatch):
+    class Fake:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def extract_info(self, target, download=False):
+            raise RuntimeError("no network")
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", lambda *a, **k: Fake())
+    with pytest.raises(discovery.SearchUnavailable) as e:
+        discovery.search_youtube("anything")
+    msg = str(e.value)
+    assert "youtube.com/results" in msg and "ytsearchdate" in msg, "both failures have to be reported"

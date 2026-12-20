@@ -265,9 +265,16 @@ def cmd_live_discover(args) -> int:
 
     with _db() as session:
         now = utcnow()
-        found = discovery.discover(session, args.query, now, limit=args.limit, max_age_hours=args.max_age)
+        try:
+            found = discovery.discover(session, args.query, now, limit=args.limit, max_age_hours=args.max_age)
+        except discovery.SearchUnavailable as e:
+            print(f"Search is unavailable, so nothing was queued: {e}")
+            print("Nothing is wrong with the database or the queue. You can still add clips directly:")
+            print('  .\\cloud.ps1 add "https://www.youtube.com/watch?v=..."')
+            return 2
         if not found:
-            print("Nothing new found. Everything matching has already been offered, or the search returned nothing.")
+            print("Search worked, but nothing new matched: everything it returned has been seen before,")
+            print("or nothing was posted in the window. Try a wider --max-age or a different query.")
             return 0
         print(f"{len(found)} new candidate(s):")
         for c in found:
@@ -285,6 +292,38 @@ def cmd_live_discover(args) -> int:
             enqueue(session, user, c.url)
         session.commit()
         print(f"\nQueued {len(found)}. Progress: status")
+    return 0
+
+
+def cmd_live_add(args) -> int:
+    """Queue video URLs into the public corpus directly, without going through search.
+
+    Discovery is a convenience, not a dependency: the pipeline only ever needed a URL. When the search
+    backend is down this is the way real material still gets in.
+    """
+    from .api import CORPUS_USER_NAME
+    from .models import User
+    from .services import users as users_svc
+    from .services.worker import enqueue
+    from sqlalchemy import select
+
+    with _db() as session:
+        user = session.scalars(select(User).where(User.name == CORPUS_USER_NAME).order_by(User.id)).first()
+        if user is None:
+            user = users_svc.create_user(session, None, CORPUS_USER_NAME)
+            session.flush()
+        queued = 0
+        for url in args.urls:
+            url = url.strip()
+            if not url.startswith("http"):
+                print(f"  skipped (not a link): {url[:80]}")
+                continue
+            job = enqueue(session, user, url)
+            # enqueue de-duplicates against queued/running jobs, so say which happened.
+            print(f"  job {job.id}: {url[:90]}")
+            queued += 1
+        session.commit()
+    print(f"{queued} queued. A running worker picks them up within a couple of seconds.")
     return 0
 
 
@@ -511,6 +550,9 @@ def main(argv=None) -> int:
     a.add_argument("--max-age", dest="max_age", type=float, default=24.0, help="hours")
     a.add_argument("--queue", action="store_true", help="ingest what was found")
     a.set_defaults(fn=cmd_live_discover)
+    a = sub.add_parser("live-add", help="queue video URLs directly, bypassing search")
+    a.add_argument("urls", nargs="+")
+    a.set_defaults(fn=cmd_live_add)
     a = sub.add_parser("live-digest", help="print the briefing")
     a.add_argument("--place")
     a.add_argument("--hours", type=float, default=24.0)

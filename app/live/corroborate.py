@@ -56,6 +56,9 @@ EVIDENCE_WEIGHT = {"speech": 1.0, "screen": 1.0, "multi": 0.95, "text": 0.9, "ca
 
 # A claim about a live situation goes stale fast: "road flooded" is worthless tomorrow.
 DEFAULT_HALF_LIFE_HOURS = 6.0
+# Two uploaders with clear, verified spoken evidence reach ~0.68; two with unverified captions ~0.48.
+# The bar sits between them, so "corroborated" means more than just "two people posted something".
+ATTESTATION_CORROBORATED = 0.60
 
 
 @dataclass
@@ -108,7 +111,12 @@ class Finding:
             return "disputed"
         if self.independent_sources <= 1:
             return "single source"
-        return "corroborated" if self.confidence >= 0.55 else "unconfirmed"
+        return "corroborated" if self.attestation >= ATTESTATION_CORROBORATED else "unconfirmed"
+
+    @property
+    def attestation(self) -> float:
+        """Strength of evidence, with age excluded. See `score`."""
+        return float(self.breakdown.get("attestation", self.confidence))
 
     @property
     def stale(self) -> bool:
@@ -250,13 +258,22 @@ def score(group: list[Claim], now: datetime, half_life_hours: float = DEFAULT_HA
 
     creators = sum(c.creator_score for c in group) / len(group)
 
-    confidence = support * (0.45 + 0.35 * quality + 0.20 * creators) * (0.35 + 0.65 * recency)
+    # How well attested the claim is: who said it, how good their evidence was, how reliable they have been.
+    # Deliberately free of time. A thing three people filmed yesterday is just as well attested today as it
+    # was then; what changed is whether it still holds, which is `recency` and is reported separately.
+    # Folding age in here is what produced "unconfirmed, 3 src" on the best-evidenced finding in the corpus.
+    attestation = support * (0.45 + 0.35 * quality + 0.20 * creators)
+
+    # Confidence answers a different question: how much weight should a reader give this *now*. That one
+    # does decay, so it drives ranking and the headline number, never the label.
+    confidence = attestation * (0.35 + 0.65 * recency)
     disputed = _numbers_disagree(group)
     if disputed:
         confidence *= 0.5
 
     return round(min(1.0, confidence), 3), {
         "independent_sources": n,
+        "attestation": round(min(1.0, attestation), 3),
         "support": round(support, 3),
         "evidence_quality": round(quality, 3),
         "recency": round(recency, 3),

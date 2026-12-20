@@ -20,7 +20,7 @@ Your local Docker stack is untouched: the hosted URL is passed per command, neve
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet("status", "digest", "find", "watch", "worker", "seed", "unseed", "link", "doctor", "cli", "shell")]
+  [ValidateSet("status", "digest", "find", "add", "watch", "worker", "seed", "unseed", "link", "doctor", "cli", "shell")]
   [string]$Command,
 
   [Parameter(ValueFromRemainingArguments = $true)]
@@ -100,9 +100,22 @@ switch ($Command) {
       # --queue by default: finding videos and not ingesting them is almost never what you meant.
       $a = @("-m", "app.cli", "live-discover") + $Rest
       if ($Rest -notcontains "--queue" -and $Rest -notcontains "--no-queue") { $a += "--queue" }
-      Invoke-Rila ($a | Where-Object { $_ -ne "--no-queue" })
+      # Only claim something was queued if it was. Saying "Queued." after a failed search sends you
+      # looking at the worker when the problem was upstream of it.
+      try {
+        Invoke-Rila ($a | Where-Object { $_ -ne "--no-queue" })
+        Write-Host ""
+        Write-Host "Queued. Nothing processes them until a worker runs:  .\cloud.ps1 worker" -ForegroundColor Yellow
+      } catch {
+        Write-Host ""
+        Write-Host "Nothing was queued." -ForegroundColor Red
+      }
+  }
+  "add"     {
+      if (-not $Rest) { throw 'Give one or more links: .\cloud.ps1 add "https://www.youtube.com/watch?v=..."' }
+      Invoke-Rila (@("-m", "app.cli", "live-add") + $Rest)
       Write-Host ""
-      Write-Host "Queued. Nothing processes them until a worker runs:  .\cloud.ps1 worker" -ForegroundColor Yellow
+      Write-Host "A running worker picks these up within seconds:  .\cloud.ps1 worker" -ForegroundColor Yellow
   }
   "watch"   { Invoke-Rila (@("-m", "app.cli", "live-watch") + $Rest) }
   "worker"  {

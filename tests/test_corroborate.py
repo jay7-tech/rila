@@ -96,8 +96,8 @@ def test_findings_are_ordered_by_confidence():
 
 def test_breakdown_is_inspectable():
     f = corroborate([mk(1, "hailstorm in Whitefield", "a"), mk(2, "hailstorm in Whitefield", "b")], NOW)[0]
-    assert set(f.breakdown) == {"independent_sources", "support", "evidence_quality", "recency",
-                                "age_hours", "creator_track_record", "numbers_disagree",
+    assert set(f.breakdown) == {"independent_sources", "attestation", "support", "evidence_quality",
+                                "recency", "age_hours", "creator_track_record", "numbers_disagree",
                                 "topic", "half_life_hours"}
     assert f.breakdown["support"] == 0.75
 
@@ -151,3 +151,20 @@ def test_fresh_multi_source_is_corroborated():
     f = corroborate([mk(1, "metro stopped at Indiranagar", "a", hours_ago=0.2),
                      mk(2, "metro stopped at Indiranagar", "b", hours_ago=0.3)], NOW)[0]
     assert f.label == "corroborated" and not f.stale
+
+
+def test_age_does_not_downgrade_a_well_attested_finding():
+    """Three uploaders filming the same flood are corroborated today and still corroborated tomorrow.
+
+    Regression: confidence folds in recency, and the label used to read confidence, so the best-evidenced
+    finding in the corpus displayed as "unconfirmed, 3 src" once it was a few hours old.
+    """
+    claims = [mk(i, "Old Airport Road is waterlogged near Domlur", f"u{i}") for i in range(3)]
+    fresh = corroborate(claims, NOW)[0]
+    assert fresh.label == "corroborated"
+
+    old = corroborate(claims, NOW + timedelta(hours=18))[0]
+    assert old.label == "corroborated", "age is reported by `stale`, not by downgrading the label"
+    assert old.stale is True
+    assert old.confidence < fresh.confidence, "confidence still decays; only the label is time-free"
+    assert old.attestation == fresh.attestation
